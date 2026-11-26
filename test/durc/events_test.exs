@@ -3,6 +3,8 @@ defmodule Durc.EventsTest do
 
   alias Durc.Test.{CustomFiles, File, FileEvents, Files, Org, Repo, PlainFileEvents}
   alias Durc.Test.{TreeFileEvents, TreeFiles}
+  alias Durc.Test.Events, as: Handler
+  alias Durc.Test.{PrefixEvents, PrefixFileEvents}
 
   setup do
     Repo.delete_all(File)
@@ -116,45 +118,49 @@ defmodule Durc.EventsTest do
   end
 
   test "topic/1 and topics/1 use the name and the topic keys", %{org: org, a: a} do
-    assert FileEvents.topic(%{org_id: org.id}) == "File/id:*/org_id:#{org.id}"
-    assert FileEvents.topic(%{org_id: org.id}) in FileEvents.topics(a)
+    assert Handler.topic(FileEvents, %{org_id: org.id}) == "File/id:*/org_id:#{org.id}"
+    assert Handler.topic(FileEvents, %{org_id: org.id}) in Handler.topics(FileEvents, a)
 
-    assert TreeFileEvents.topic(%{org_id: org.id}) == "File/id:*/org_id:#{org.id}/parent_id:nil"
+    assert Handler.topic(TreeFileEvents, %{org_id: org.id}) ==
+             "File/id:*/org_id:#{org.id}/parent_id:nil"
   end
 
   test "topics/1 takes a list of entities and returns unique topics", %{a: a} do
     {:ok, x, ^a} = Files.update(a, %{org_id: nil})
 
     # id: both; org_id: each its own + *
-    assert FileEvents.topics(a) == [
+    assert Handler.topics(FileEvents, a) == [
              "File/id:#{a.id}/org_id:#{a.org_id}",
              "File/id:#{a.id}/org_id:*",
              "File/id:*/org_id:#{a.org_id}",
              "File/id:*/org_id:*"
            ]
 
-    topics = FileEvents.topics([a, x])
+    topics = Handler.topics(FileEvents, [a, x])
     assert topics == Enum.uniq(topics)
-    assert Enum.sort(topics) == Enum.sort(Enum.uniq(FileEvents.topics(a) ++ FileEvents.topics(x)))
+
+    assert Enum.sort(topics) ==
+             Enum.sort(Enum.uniq(Handler.topics(FileEvents, a) ++ Handler.topics(FileEvents, x)))
+
     assert length(topics) == 4
 
     # nil is skipped: the old of a create, the new of a delete
-    assert FileEvents.topics([nil, a]) == FileEvents.topics(a)
-    assert FileEvents.topics([a, nil]) == FileEvents.topics(a)
-    assert FileEvents.topics([a, a]) == FileEvents.topics(a)
-    assert FileEvents.topics([nil, nil]) == []
-    assert FileEvents.topics([]) == []
+    assert Handler.topics(FileEvents, [nil, a]) == Handler.topics(FileEvents, a)
+    assert Handler.topics(FileEvents, [a, nil]) == Handler.topics(FileEvents, a)
+    assert Handler.topics(FileEvents, [a, a]) == Handler.topics(FileEvents, a)
+    assert Handler.topics(FileEvents, [nil, nil]) == []
+    assert Handler.topics(FileEvents, []) == []
   end
 
   test "a :nil_as_value topic key reads nil as a value", %{a: a, b: b} do
-    assert TreeFileEvents.topic(%{}) == "File/id:*/org_id:*/parent_id:nil"
+    assert Handler.topic(TreeFileEvents, %{}) == "File/id:*/org_id:*/parent_id:nil"
     # nil is a value like any other: the value and *
-    assert length(TreeFileEvents.topics(a)) == 8
-    assert length(TreeFileEvents.topics(b)) == 8
-    assert "File/id:*/org_id:*/parent_id:nil" in TreeFileEvents.topics(a)
-    assert "File/id:*/org_id:*/parent_id:*" in TreeFileEvents.topics(a)
-    assert "File/id:*/org_id:*/parent_id:#{a.id}" in TreeFileEvents.topics(b)
-    assert "File/id:*/org_id:*/parent_id:*" in TreeFileEvents.topics(b)
+    assert length(Handler.topics(TreeFileEvents, a)) == 8
+    assert length(Handler.topics(TreeFileEvents, b)) == 8
+    assert "File/id:*/org_id:*/parent_id:nil" in Handler.topics(TreeFileEvents, a)
+    assert "File/id:*/org_id:*/parent_id:*" in Handler.topics(TreeFileEvents, a)
+    assert "File/id:*/org_id:*/parent_id:#{a.id}" in Handler.topics(TreeFileEvents, b)
+    assert "File/id:*/org_id:*/parent_id:*" in Handler.topics(TreeFileEvents, b)
   end
 
   # TreeFiles has nil_as_value: [:parent_id] and TreeFileEvents has the
@@ -177,12 +183,12 @@ defmodule Durc.EventsTest do
 
     for params <- all_params do
       {:ok, by_query} = TreeFiles.get_many(params)
-      topic = TreeFileEvents.topic(params)
+      topic = Handler.topic(TreeFileEvents, params)
 
       # name is a filter but not a topic key: the topic is wider than the query
       by_topic =
         Enum.filter(files, fn file ->
-          topic in TreeFileEvents.topics(file) and
+          topic in Handler.topics(TreeFileEvents, file) and
             (params.name == nil or file.name == params.name)
         end)
 
@@ -191,12 +197,25 @@ defmodule Durc.EventsTest do
   end
 
   test "without the other options: the module is the name, :id the key", %{a: a} do
-    assert PlainFileEvents.topic(%{}) == "Durc.Test.PlainFileEvents/id:*"
-    assert length(PlainFileEvents.topics(a)) == 2
+    assert Handler.topic(PlainFileEvents, %{}) == "Durc.Test.PlainFileEvents/id:*"
+    assert length(Handler.topics(PlainFileEvents, a)) == 2
 
     refute function_exported?(PlainFileEvents, :handle_event, 4)
     assert {:ok, x, ^a} = PlainFileEvents.update(a, %{name: "x"})
     assert_received {:event, PlainFileEvents, :update, ^a, ^x, []}
+  end
+
+  test "the events module has no topic function" do
+    refute function_exported?(FileEvents, :topic, 1)
+    refute function_exported?(FileEvents, :topics, 1)
+  end
+
+  test "the handler can override topic/2 and topics/2", %{a: a} do
+    assert PrefixEvents.topic(PrefixFileEvents, %{id: a.id}) == "v2:File/id:#{a.id}"
+    assert PrefixEvents.topics(PrefixFileEvents, a) == ["v2:File/id:#{a.id}", "v2:File/id:*"]
+
+    assert {:ok, _, ^a} = PrefixFileEvents.update(a, %{name: "x"})
+    assert_received {:topics, :update, ["v2:File/id:" <> _, "v2:File/id:*"]}
   end
 
   test "the :event_handler option is required" do
@@ -267,7 +286,7 @@ defmodule Durc.EventsTest do
 
   test "subscribe/2 and unsubscribe/2 call the handler with the params", %{org: org} do
     params = %{org_id: org.id}
-    topic = FileEvents.topic(params)
+    topic = Handler.topic(FileEvents, params)
 
     assert :ok = FileEvents.subscribe(params)
     assert_received {:subscribe, FileEvents, ^params, ^topic, []}

@@ -17,20 +17,14 @@ defmodule Durc.Topics do
 
   ## Usage
 
-  `use Durc.Events` uses it for the default `c:Durc.Events.topic/1` and
-  `c:Durc.Events.topics/1`. By hand:
+  `use Durc.EventHandler` uses it for the default
+  `c:Durc.EventHandler.topic/2` and `c:Durc.EventHandler.topics/2`, with
+  the `:name` and the `:topic_keys` of the events module. By hand:
 
-      defmodule MyApp.Files do
-        @behaviour Durc.Events
+      @topic_keys [:id, :organization_id, :parent_id]
 
-        @topic_keys [:id, :organization_id, :parent_id]
-
-        @impl true
-        def topic(params), do: Durc.Topics.topic("File", @topic_keys, params)
-
-        @impl true
-        def topics(file), do: Durc.Topics.topics("File", @topic_keys, file)
-      end
+      Durc.Topics.topic("File", @topic_keys, %{organization_id: "o1"})
+      Durc.Topics.topics("File", @topic_keys, file)
   """
 
   @typedoc """

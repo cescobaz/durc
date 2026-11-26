@@ -57,7 +57,7 @@ defmodule Durc.Test.FileQuery do
 end
 
 defmodule Durc.Test.Events do
-  @behaviour Durc.EventHandler
+  use Durc.EventHandler
 
   @impl true
   def handle_event(events, action, old, new, opts) do
@@ -66,19 +66,19 @@ defmodule Durc.Test.Events do
 
   @impl true
   def subscribe(events, params, opts) do
-    send(self(), {:subscribe, events, params, events.topic(params), opts})
+    send(self(), {:subscribe, events, params, topic(events, params), opts})
     :ok
   end
 
   @impl true
   def unsubscribe(events, params, opts) do
-    send(self(), {:unsubscribe, events, params, events.topic(params), opts})
+    send(self(), {:unsubscribe, events, params, topic(events, params), opts})
     :ok
   end
 end
 
 defmodule Durc.Test.NoSubscribeEvents do
-  @behaviour Durc.EventHandler
+  use Durc.EventHandler
 
   @impl true
   def handle_event(_events, _action, _old, _new, _opts), do: :ok
@@ -143,4 +143,26 @@ defmodule Durc.Test.TreeFileEvents do
     name: "File",
     event_handler: Durc.Test.Events,
     topic_keys: [:id, :org_id, {:parent_id, :nil_as_value}]
+end
+
+defmodule Durc.Test.PrefixEvents do
+  use Durc.EventHandler
+
+  @impl true
+  def handle_event(events, action, old, new, _opts) do
+    send(self(), {:topics, action, topics(events, [old, new])})
+  end
+
+  @impl true
+  def topic(events, params), do: "v2:" <> super(events, params)
+
+  @impl true
+  def topics(events, entities), do: Enum.map(super(events, entities), &("v2:" <> &1))
+end
+
+defmodule Durc.Test.PrefixFileEvents do
+  use Durc.Events,
+    crud: Durc.Test.Files,
+    name: "File",
+    event_handler: Durc.Test.PrefixEvents
 end

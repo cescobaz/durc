@@ -50,6 +50,8 @@ defmodule Durc.Events do
       Defaults to the wrapper module.
     * `:topic_keys` - the fields that build the topics, a list of
       `t:Durc.Topics.key/0`. Defaults to `[:id]`. See "Topic keys".
+      The event handler reads `:name` and `:topic_keys` to name the
+      topics: the events module itself has no topic function.
     * `:event_handler` - the module that handles the events, see
       `Durc.EventHandler`. Required: without it the events go nowhere, and
       the pure CRUD module is all that is needed.
@@ -62,8 +64,8 @@ defmodule Durc.Events do
       MyApp.Files.unsubscribe(%{organization_id: "o1"})
 
   It calls `subscribe/3` of the `:event_handler` with the params. The
-  handler knows where the events are published, and gets the topic with
-  `MyApp.Files.topic(params)`. See `Durc.EventHandler`.
+  handler knows where the events are published and how the topics are
+  named. See `Durc.EventHandler`.
 
   ## Topic keys
 
@@ -89,12 +91,14 @@ defmodule Durc.Events do
             use Durc.Events,
               crud: MyApp.Files.Crud,
               name: "File",
-              topic_keys: [:id, :organization_id, {:parent_id, :nil_as_value}]
+              topic_keys: [:id, :organization_id, {:parent_id, :nil_as_value}],
+              event_handler: MyApp.Crud.Events
           end
 
           params = %{organization_id: "o1"}
           MyApp.Files.get_many(params)    # the root files of o1
-          MyApp.Files.topic(params)  # "File/id:*/organization_id:o1/parent_id:nil"
+          MyApp.Crud.Events.topic(MyApp.Files, params)
+          # "File/id:*/organization_id:o1/parent_id:nil"
 
   Then the topic and the query of the same params select the same entities.
 
@@ -103,7 +107,8 @@ defmodule Durc.Events do
 
       params = %{organization_id: "o1", parent_id: :any}
       MyApp.Files.get_many(params)    # every file of o1
-      MyApp.Files.topic(params)  # "File/id:*/organization_id:o1/parent_id:*"
+      MyApp.Crud.Events.topic(MyApp.Files, params)
+      # "File/id:*/organization_id:o1/parent_id:*"
 
   A filter that is not a topic key (like `name`) is not in the topic: the
   topic is then wider than the query, and the listener filters the events.
@@ -154,28 +159,6 @@ defmodule Durc.Events do
           required(:event_handler) => module(),
           optional(atom()) => term()
         }
-
-  @doc """
-  Returns the topic to subscribe to for the entities that match `params`.
-
-  A listener of `topic(params)` receives the events of every entity
-  that `c:Durc.Crud.get_many/2` returns for the same `params`.
-  """
-  @callback topic(Durc.Crud.params()) :: topic()
-
-  @doc """
-  Returns every topic an event of `entity` is published to, without
-  duplicates.
-
-  It holds `topic(params)` for every `params` that match the entity.
-
-  It also takes a list of entities and returns the topics of all of them,
-  still without duplicates. A `nil` in the list is skipped, so the `old`
-  and the `new` of an event can be given as they are:
-
-      topics([old, new])
-  """
-  @callback topics(Durc.Crud.entity() | [Durc.Crud.entity() | nil]) :: [topic()]
 
   @doc """
   Subscribes the calling process to the events of the entities that match
@@ -255,12 +238,6 @@ defmodule Durc.Events do
       end
 
       @impl Durc.Events
-      def topic(params), do: Durc.Events.topic(@durc_events, params)
-
-      @impl Durc.Events
-      def topics(entity), do: Durc.Events.topics(@durc_events, entity)
-
-      @impl Durc.Events
       def subscribe(params, opts \\ []) do
         Durc.Events.subscribe(@durc_events, params, opts)
       end
@@ -283,8 +260,6 @@ defmodule Durc.Events do
                      update: 3,
                      delete: 1,
                      delete: 2,
-                     topic: 1,
-                     topics: 1,
                      notify: 2,
                      notify: 3,
                      subscribe: 1,
@@ -381,32 +356,6 @@ defmodule Durc.Events do
   end
 
   @doc """
-  Default `c:topic/1`, built by `Durc.Topics.topic/3`.
-  """
-  @spec topic(config(), Durc.Crud.params()) :: topic()
-  def topic(config, params) do
-    Durc.Topics.topic(name(config), topic_keys(config), params)
-  end
-
-  @doc """
-  Default `c:topics/1`, built by `Durc.Topics.topics/3`.
-
-  Takes an entity or a list of entities, and returns unique topics.
-  """
-  @spec topics(config(), Durc.Crud.entity() | [Durc.Crud.entity() | nil]) :: [topic()]
-  def topics(config, entities) when is_list(entities) do
-    name = name(config)
-    keys = topic_keys(config)
-
-    entities
-    |> Enum.reject(&is_nil/1)
-    |> Enum.flat_map(&Durc.Topics.topics(name, keys, &1))
-    |> Enum.uniq()
-  end
-
-  def topics(config, entity), do: topics(config, [entity])
-
-  @doc """
   Default `c:subscribe/2`: calls `c:Durc.EventHandler.subscribe/3` of the
   `:event_handler` with the events module and the `params`.
 
@@ -441,10 +390,4 @@ defmodule Durc.Events do
               "see Durc.EventHandler"
     end
   end
-
-  defp name(%{name: name}) when name != nil, do: name
-  defp name(config), do: config.module
-
-  defp topic_keys(%{topic_keys: keys}) when keys != nil, do: keys
-  defp topic_keys(_config), do: [:id]
 end

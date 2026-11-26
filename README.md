@@ -68,18 +68,18 @@ defmodule MyApp.Files do
 end
 
 defmodule MyApp.Crud.Events do
-  @behaviour Durc.EventHandler
+  use Durc.EventHandler
 
   @impl true
   def handle_event(events, action, old, new, _opts) do
-    for topic <- events.topics([old, new]) do
+    for topic <- topics(events, [old, new]) do
       Phoenix.PubSub.broadcast(MyApp.PubSub, topic, {action, old, new})
     end
   end
 
   @impl true
   def subscribe(events, params, _opts) do
-    Phoenix.PubSub.subscribe(MyApp.PubSub, events.topic(params))
+    Phoenix.PubSub.subscribe(MyApp.PubSub, topic(events, params))
   end
 end
 

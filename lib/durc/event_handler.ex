@@ -1,31 +1,28 @@
 defmodule Durc.EventHandler do
   @moduledoc """
-  The behaviour of a module that handles the events of many resources.
-
-  A `use Durc.Events` module calls its `:event_handler` after every
-  successful create, update and delete, with the module itself as first
-  argument:
+  The behaviour of a module that handles the events of many resources: it
+  names the topics, publishes the events and subscribes the listeners.
 
       defmodule MyApp.Crud.Events do
-        @behaviour Durc.EventHandler
+        use Durc.EventHandler
 
         @impl true
         def handle_event(events, action, old, new, opts) do
           # an update goes to the old topics too, so a listener of the
           # old query learns that the entity left
-          for topic <- events.topics([old, new]) do
+          for topic <- topics(events, [old, new]) do
             Phoenix.PubSub.broadcast(MyApp.PubSub, topic, {action, old, new, opts[:actor]})
           end
         end
 
         @impl true
         def subscribe(events, params, _opts) do
-          Phoenix.PubSub.subscribe(MyApp.PubSub, events.topic(params))
+          Phoenix.PubSub.subscribe(MyApp.PubSub, topic(events, params))
         end
 
         @impl true
         def unsubscribe(events, params, _opts) do
-          Phoenix.PubSub.unsubscribe(MyApp.PubSub, events.topic(params))
+          Phoenix.PubSub.unsubscribe(MyApp.PubSub, topic(events, params))
         end
       end
 
@@ -33,9 +30,36 @@ defmodule Durc.EventHandler do
         use Durc.Events, crud: MyApp.Files.Crud, event_handler: MyApp.Crud.Events
       end
 
-  `opts` are the options of the event: the value of the `:event` key of the
-  options of the operation, e.g.
-  `MyApp.Files.update(file, attrs, event: [actor: user])`.
+  Every callback gets the events module (`MyApp.Files`) as first argument,
+  and the raw data: the handler decides what to do with it.
+
+  ## Events
+
+  A `use Durc.Events` module calls `c:handle_event/5` after every
+  successful create, update and delete. `opts` are the options of the
+  event: the value of the `:event` key of the options of the operation,
+  e.g. `MyApp.Files.update(file, attrs, event: [actor: user])`.
+
+  ## Topics
+
+  `use Durc.EventHandler` defines `c:topic/2` and `c:topics/2`, built by
+  `Durc.Topics` from the `:name` and the `:topic_keys` of the events module:
+
+      MyApp.Crud.Events.topic(MyApp.Files, %{organization_id: "o1"})
+      # "File/id:*/organization_id:o1"
+
+      MyApp.Crud.Events.topics(MyApp.Files, [old, new])
+      # ["File/id:f1/organization_id:o1", "File/id:f1/organization_id:*", ...]
+
+  Both can be overridden, to name the topics in another way:
+
+      @impl true
+      def topic(events, params), do: "v2:" <> super(events, params)
+
+      @impl true
+      def topics(events, entities), do: Enum.map(super(events, entities), &("v2:" <> &1))
+
+  ## Subscribe
 
   A listener subscribes with `MyApp.Files.subscribe(params)`, which calls
   `c:subscribe/3` with the same params:
@@ -43,14 +67,14 @@ defmodule Durc.EventHandler do
       MyApp.Files.subscribe(%{organization_id: "o1"})
       # MyApp.Crud.Events.subscribe(MyApp.Files, %{organization_id: "o1"}, [])
 
-  Like `c:handle_event/5`, the handler gets the raw data and decides what
-  to do with it. The topic of the params is `events.topic(params)`, but
-  the handler is free to do something else: subscribe to more than one
-  topic, refuse some params, use another transport.
+  The handler is free to do something else than one topic: subscribe to
+  more than one, refuse some params, use another transport.
 
-  `c:subscribe/3` and `c:unsubscribe/3` are optional. Without them, a
-  listener subscribes by hand to `MyApp.Files.topic(params)`.
+  `c:subscribe/3` and `c:unsubscribe/3` are optional.
   """
+
+  @typedoc "A `use Durc.Events` module."
+  @type events :: module()
 
   @doc """
   Handles the event of a successful create, update or delete of the
@@ -65,10 +89,10 @@ defmodule Durc.EventHandler do
   `opts` are the options of the event. The returned value is ignored.
 
   It can publish the event, e.g. to a `Phoenix.PubSub`, on the topics of
-  `old` and of `new`: `events.topics([old, new])`.
+  `old` and of `new`: `topics(events, [old, new])`.
   """
   @callback handle_event(
-              events :: module(),
+              events(),
               Durc.Events.action(),
               old :: Durc.Crud.entity() | nil,
               new :: Durc.Crud.entity() | nil,
@@ -76,21 +100,93 @@ defmodule Durc.EventHandler do
             ) :: any()
 
   @doc """
+  Returns the topic to subscribe to for the entities of the `events`
+  module that match `params`.
+
+  A listener of `topic(events, params)` receives the events of every
+  entity that `c:Durc.Crud.get_many/2` returns for the same `params`.
+  """
+  @callback topic(events(), Durc.Crud.params()) :: Durc.Events.topic()
+
+  @doc """
+  Returns every topic an event of an entity of the `events` module is
+  published to, without duplicates.
+
+  It holds `topic(events, params)` for every `params` that match the entity.
+
+  It also takes a list of entities and returns the topics of all of them,
+  still without duplicates. A `nil` in the list is skipped, so the `old`
+  and the `new` of an event can be given as they are:
+
+      topics(events, [old, new])
+  """
+  @callback topics(events(), Durc.Crud.entity() | [Durc.Crud.entity() | nil]) ::
+              [Durc.Events.topic()]
+
+  @doc """
   Subscribes the calling process to the events of the entities of the
   `events` module that match `params`.
 
-  The topic of the params is `events.topic(params)`.
+  The topic of the params is `topic(events, params)`.
 
   `opts` are the options given to `subscribe/2` of the events module. The
   returned value is returned to the caller.
   """
-  @callback subscribe(events :: module(), Durc.Crud.params(), opts :: keyword()) :: any()
+  @callback subscribe(events(), Durc.Crud.params(), opts :: keyword()) :: any()
 
   @doc """
   Unsubscribes the calling process from the events of the entities of the
   `events` module that match `params`.
   """
-  @callback unsubscribe(events :: module(), Durc.Crud.params(), opts :: keyword()) :: any()
+  @callback unsubscribe(events(), Durc.Crud.params(), opts :: keyword()) :: any()
 
   @optional_callbacks subscribe: 3, unsubscribe: 3
+
+  defmacro __using__(_opts) do
+    quote do
+      @behaviour Durc.EventHandler
+
+      @impl Durc.EventHandler
+      def topic(events, params), do: Durc.EventHandler.topic(events, params)
+
+      @impl Durc.EventHandler
+      def topics(events, entities), do: Durc.EventHandler.topics(events, entities)
+
+      defoverridable topic: 2, topics: 2
+    end
+  end
+
+  @doc """
+  Default `c:topic/2`, built by `Durc.Topics.topic/3` from the `:name` and
+  the `:topic_keys` of the `events` module.
+  """
+  @spec topic(events(), Durc.Crud.params()) :: Durc.Events.topic()
+  def topic(events, params) do
+    {name, keys} = name_and_keys(events)
+    Durc.Topics.topic(name, keys, params)
+  end
+
+  @doc """
+  Default `c:topics/2`, built by `Durc.Topics.topics/3` from the `:name` and
+  the `:topic_keys` of the `events` module.
+
+  Takes an entity or a list of entities, and returns unique topics.
+  """
+  @spec topics(events(), Durc.Crud.entity() | [Durc.Crud.entity() | nil]) ::
+          [Durc.Events.topic()]
+  def topics(events, entities) when is_list(entities) do
+    {name, keys} = name_and_keys(events)
+
+    entities
+    |> Enum.reject(&is_nil/1)
+    |> Enum.flat_map(&Durc.Topics.topics(name, keys, &1))
+    |> Enum.uniq()
+  end
+
+  def topics(events, entity), do: topics(events, [entity])
+
+  defp name_and_keys(events) do
+    config = events.__durc_events__()
+    {Map.get(config, :name) || events, Map.get(config, :topic_keys) || [:id]}
+  end
 end
