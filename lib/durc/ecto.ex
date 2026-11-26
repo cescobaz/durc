@@ -10,7 +10,8 @@ if Code.ensure_loaded?(Ecto) do
         end
 
         MyApp.Files.Crud.create(%{name: "a.txt", organization_id: "o1"})
-        MyApp.Files.Crud.get(%{"organization_id" => "o1", "limit" => 10})
+        MyApp.Files.Crud.get_many(%{"organization_id" => "o1", "limit" => 10})
+        MyApp.Files.Crud.get(%{id: id})
         MyApp.Files.Crud.count(%{organization_id: "o1"})
         MyApp.Files.Crud.update(file_or_id, %{name: "b.txt"})
         MyApp.Files.Crud.delete(file_or_id)
@@ -25,7 +26,7 @@ if Code.ensure_loaded?(Ecto) do
       * `:schema` - the Ecto schema. Required. It must have a `changeset/2`
         function, used by `create/2` and `update/3`.
       * `:query` - the module that validates the params. See "Params".
-      * `:order_by` - the order of `get/2`, as in `Ecto.Query.order_by/3`.
+      * `:order_by` - the order of `get_many/2`, as in `Ecto.Query.order_by/3`.
         Defaults to the primary key, ascending.
       * `:nil_as_value` - the fields where a missing or `nil` param means
         "the value is `nil`". See "Nil as value". Defaults to `[]`.
@@ -53,7 +54,10 @@ if Code.ensure_loaded?(Ecto) do
 
     ## Returned values
 
-      * `get/2` returns `{:ok, entities}`, `count/1` returns `{:ok, integer}`.
+      * `get_many/2` returns `{:ok, entities}`, `count/1` returns `{:ok, integer}`.
+      * `get/2` takes the same params as `get_many/2` and returns
+        `{:ok, entity}` when exactly one entity matches, `{:error, :not_found}`
+        for none and `{:error, :too_many_results}` for more.
         Invalid params return the error of the query module (by default
         `{:error, %Ecto.Changeset{}}`).
       * `create/2` and `delete/2` return `{:ok, entity}`, `update/3` returns
@@ -112,12 +116,12 @@ if Code.ensure_loaded?(Ecto) do
           schema: MyApp.Files.File,
           nil_as_value: [:parent_id]
 
-        get(%{organization_id: "o1"})                    # parent_id IS NULL: the root files
-        get(%{organization_id: "o1", parent_id: "p1"})   # parent_id = "p1"
+        get_many(%{organization_id: "o1"})                    # parent_id IS NULL: the root files
+        get_many(%{organization_id: "o1", parent_id: "p1"})   # parent_id = "p1"
 
     The special value `:any` asks for every value of the field:
 
-        get(%{organization_id: "o1", parent_id: :any})   # no filter on parent_id
+        get_many(%{organization_id: "o1", parent_id: :any})   # no filter on parent_id
 
     `:any` works with every field and means "no filter". It is an atom, so
     it can only come from the code, never from the params of a request.
@@ -128,7 +132,7 @@ if Code.ensure_loaded?(Ecto) do
     `:topic_keys` (`{:parent_id, :nil_as_value}`), so the topic and the query
     of the same params select the same entities.
 
-    ## Options of `get/2` and `get_query/2`
+    ## Options of `get_many/2` and `get_query/2`
 
       * `:preload` - the associations to preload.
 
@@ -160,7 +164,7 @@ if Code.ensure_loaded?(Ecto) do
     ## Overrides
 
     Every function can be overridden. The default functions call each other
-    through the CRUD module, so `get/2` and `count/1` use a custom `get_query/2`.
+    through the CRUD module, so `get_many/2` and `count/1` use a custom `get_query/2`.
 
         defmodule MyApp.Files.Crud do
           use Durc.Ecto, repo: MyApp.Repo, schema: MyApp.Files.File
@@ -216,6 +220,9 @@ if Code.ensure_loaded?(Ecto) do
         def get_query(params, opts \\ []), do: Durc.Ecto.get_query(@durc_config, params, opts)
 
         @impl Durc.Crud
+        def get_many(params, opts \\ []), do: Durc.Ecto.get_many(@durc_config, params, opts)
+
+        @impl Durc.Crud
         def get(params, opts \\ []), do: Durc.Ecto.get(@durc_config, params, opts)
 
         @impl Durc.Crud
@@ -236,6 +243,8 @@ if Code.ensure_loaded?(Ecto) do
 
         defoverridable get_query: 1,
                        get_query: 2,
+                       get_many: 1,
+                       get_many: 2,
                        get: 1,
                        get: 2,
                        count: 1,
@@ -283,12 +292,28 @@ if Code.ensure_loaded?(Ecto) do
     end
 
     @doc """
-    Default `c:Durc.Crud.get/2`: runs the query of `get_query/2`.
+    Default `c:Durc.Crud.get_many/2`: runs the query of `get_query/2`.
     """
-    @spec get(config(), Durc.Crud.params(), Durc.Crud.opts()) :: Durc.Crud.result([struct()])
-    def get(config, params, opts \\ []) do
+    @spec get_many(config(), Durc.Crud.params(), Durc.Crud.opts()) :: Durc.Crud.result([struct()])
+    def get_many(config, params, opts \\ []) do
       with {:ok, query} <- config.module.get_query(params, opts) do
         {:ok, config.repo.all(query)}
+      end
+    end
+
+    @doc """
+    Default `c:Durc.Crud.get/2`: the one entity of `get_many/2`.
+
+    Returns `{:error, :not_found}` for no entity and
+    `{:error, :too_many_results}` for more than one.
+    """
+    @spec get(config(), Durc.Crud.params(), Durc.Crud.opts()) :: Durc.Crud.result(struct())
+    def get(config, params, opts \\ []) do
+      case config.module.get_many(params, opts) do
+        {:ok, [entity]} -> {:ok, entity}
+        {:ok, []} -> {:error, :not_found}
+        {:ok, [_ | _]} -> {:error, :too_many_results}
+        {:error, reason} -> {:error, reason}
       end
     end
 

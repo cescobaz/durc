@@ -14,15 +14,25 @@ defmodule DurcTest do
     def get_query(_params, _opts), do: {:error, :invalid_params}
 
     @impl true
-    def get(params, opts \\ []) do
+    def get_many(params, opts \\ []) do
       with {:ok, query} <- get_query(params, opts) do
         {:ok, Enum.filter(items(), query)}
       end
     end
 
     @impl true
+    def get(params, opts \\ []) do
+      case get_many(params, opts) do
+        {:ok, [item]} -> {:ok, item}
+        {:ok, []} -> {:error, :not_found}
+        {:ok, _items} -> {:error, :too_many_results}
+        {:error, reason} -> {:error, reason}
+      end
+    end
+
+    @impl true
     def count(params) do
-      with {:ok, items} <- get(params), do: {:ok, length(items)}
+      with {:ok, items} <- get_many(params), do: {:ok, length(items)}
     end
 
     @impl true
@@ -45,7 +55,7 @@ defmodule DurcTest do
     end
 
     def update(id, attrs, opts) do
-      with {:ok, item} <- fetch(id), do: update(item, attrs, opts)
+      with {:ok, item} <- get(%{id: id}), do: update(item, attrs, opts)
     end
 
     @impl true
@@ -57,14 +67,7 @@ defmodule DurcTest do
     end
 
     def delete(id, opts) do
-      with {:ok, item} <- fetch(id), do: delete(item, opts)
-    end
-
-    defp fetch(id) do
-      case get(%{id: id}) do
-        {:ok, [item]} -> {:ok, item}
-        {:ok, []} -> {:error, :not_found}
-      end
+      with {:ok, item} <- get(%{id: id}), do: delete(item, opts)
     end
 
     defp items do
@@ -79,6 +82,7 @@ defmodule DurcTest do
                create: 2,
                delete: 2,
                get: 2,
+               get_many: 2,
                get_query: 2,
                update: 3
              ]
@@ -94,9 +98,14 @@ defmodule DurcTest do
     assert is_function(query, 1)
     assert {:error, :invalid_params} = MemoryCrud.get_query(nil)
 
-    assert {:ok, [^a]} = MemoryCrud.get(%{id: 1})
-    assert {:ok, [^a, ^b]} = MemoryCrud.get(%{org: "x"})
-    assert {:ok, []} = MemoryCrud.get(%{id: 9})
+    assert {:ok, [^a]} = MemoryCrud.get_many(%{id: 1})
+    assert {:ok, [^a, ^b]} = MemoryCrud.get_many(%{org: "x"})
+    assert {:ok, []} = MemoryCrud.get_many(%{id: 9})
+    assert {:error, :invalid_params} = MemoryCrud.get_many(nil)
+
+    assert {:ok, ^a} = MemoryCrud.get(%{id: 1})
+    assert {:error, :not_found} = MemoryCrud.get(%{id: 9})
+    assert {:error, :too_many_results} = MemoryCrud.get(%{org: "x"})
     assert {:error, :invalid_params} = MemoryCrud.get(nil)
     assert {:ok, 3} = MemoryCrud.count(%{})
 
@@ -107,6 +116,6 @@ defmodule DurcTest do
     assert {:ok, %{id: 1}} = MemoryCrud.delete(1)
     assert {:ok, %{id: 2}} = MemoryCrud.delete(b)
     assert {:error, :not_found} = MemoryCrud.delete(9)
-    assert {:ok, [^c]} = MemoryCrud.get(%{})
+    assert {:ok, [^c]} = MemoryCrud.get_many(%{})
   end
 end

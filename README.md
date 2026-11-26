@@ -5,7 +5,8 @@ CRUD behaviours and default implementations for Elixir.
 One CRUD module per resource, all with the same API:
 
 - every function returns `{:ok, value}` or `{:error, reason}`
-- `get/2` takes params and always returns a list
+- `get_many/2` takes params and returns a list, `get/2` takes the same params
+  and returns the one entity that matches
 - `update/3` and `delete/2` work on one entity, given the entity or its id
 - `update/3` returns the entity after and before: `{:ok, new, old}`
 - `get_query/2` turns params into the query of the storage
@@ -35,7 +36,8 @@ defmodule MyApp.Files.Crud do
 end
 
 {:ok, file} = MyApp.Files.Crud.create(%{name: "a.txt", organization_id: "o1"})
-{:ok, [file]} = MyApp.Files.Crud.get(%{"organization_id" => "o1", "limit" => 10})
+{:ok, [file]} = MyApp.Files.Crud.get_many(%{"organization_id" => "o1", "limit" => 10})
+{:ok, file} = MyApp.Files.Crud.get(%{id: file.id})
 {:ok, 1} = MyApp.Files.Crud.count(%{organization_id: "o1"})
 {:ok, file, old} = MyApp.Files.Crud.update(file.id, %{name: "b.txt"})
 {:ok, file} = MyApp.Files.Crud.delete(file)

@@ -21,55 +21,80 @@ defmodule Durc.EctoTest do
   end
 
   describe "defaults" do
-    test "get/2 filters by the fields of the schema", %{org1: org1, a: a, b: b, c: c} do
-      assert {:ok, [^a, ^b, ^c]} = Files.get(%{})
-      assert {:ok, [^a, ^b]} = Files.get(%{org_id: org1.id})
-      assert {:ok, [^b]} = Files.get(%{"org_id" => to_string(org1.id), "size" => "2"})
-      assert {:ok, [^a]} = Files.get(%{id: a.id})
-      assert {:ok, []} = Files.get(%{id: -1})
+    test "get_many/2 filters by the fields of the schema", %{org1: org1, a: a, b: b, c: c} do
+      assert {:ok, [^a, ^b, ^c]} = Files.get_many(%{})
+      assert {:ok, [^a, ^b]} = Files.get_many(%{org_id: org1.id})
+      assert {:ok, [^b]} = Files.get_many(%{"org_id" => to_string(org1.id), "size" => "2"})
+      assert {:ok, [^a]} = Files.get_many(%{id: a.id})
+      assert {:ok, []} = Files.get_many(%{id: -1})
     end
 
-    test "get/2 ignores nil and unknown params", %{a: a, b: b, c: c} do
-      assert {:ok, [^a, ^b, ^c]} = Files.get(%{"parent_id" => nil, "nope" => 1})
+    test "get/2 returns the one entity that matches", %{org1: org1, a: a, b: b} do
+      assert {:ok, ^a} = Files.get(%{id: a.id})
+      assert {:ok, ^b} = Files.get(%{"org_id" => org1.id, "size" => "2"})
+      assert {:ok, %File{org: ^org1}} = Files.get(%{id: a.id}, preload: [:org])
+
+      assert {:error, :not_found} = Files.get(%{id: -1})
+      assert {:error, :too_many_results} = Files.get(%{org_id: org1.id})
+      assert {:error, :too_many_results} = Files.get(%{})
+      assert {:error, %Ecto.Changeset{}} = Files.get(%{id: "x"})
+
+      # same params as get_many/2: the pagination can pick one
+      assert {:ok, ^b} = Files.get(%{org_id: org1.id, order_by: "-id", limit: 1})
     end
 
-    test "get/2 paginates", %{b: b, c: c} do
-      assert {:ok, [^b]} = Files.get(%{offset: 1, limit: 1})
-      assert {:ok, [^b, ^c]} = Files.get(%{"offset" => "1", "limit" => "5"})
+    test "get/2 uses the overridden get_query/2 and the :nil_as_value option", %{a: a, b: b} do
+      assert {:ok, ^b} = CustomFiles.get(%{org_id: b.org_id, order_by: "-name", limit: 1})
+      assert {:ok, _} = CustomFiles.delete(b.id)
+      assert {:ok, ^a} = CustomFiles.get(%{org_id: a.org_id})
+
+      # b is not a root file
+      assert {:error, :not_found} = TreeFiles.get(%{id: b.id})
+      assert {:ok, %File{}} = TreeFiles.get(%{id: b.id, parent_id: :any})
     end
 
-    test "get/2 returns an error on invalid params" do
-      assert {:error, %Ecto.Changeset{} = changeset} = Files.get(%{size: "big", limit: -1})
+    test "get_many/2 ignores nil and unknown params", %{a: a, b: b, c: c} do
+      assert {:ok, [^a, ^b, ^c]} = Files.get_many(%{"parent_id" => nil, "nope" => 1})
+    end
+
+    test "get_many/2 paginates", %{b: b, c: c} do
+      assert {:ok, [^b]} = Files.get_many(%{offset: 1, limit: 1})
+      assert {:ok, [^b, ^c]} = Files.get_many(%{"offset" => "1", "limit" => "5"})
+    end
+
+    test "get_many/2 returns an error on invalid params" do
+      assert {:error, %Ecto.Changeset{} = changeset} = Files.get_many(%{size: "big", limit: -1})
       assert Keyword.keys(changeset.errors) |> Enum.sort() == [:limit, :size]
     end
 
-    test "get/2 preloads", %{org1: org1, a: a} do
-      assert {:ok, [file]} = Files.get(%{id: a.id}, preload: [:org])
+    test "get_many/2 preloads", %{org1: org1, a: a} do
+      assert {:ok, [file]} = Files.get_many(%{id: a.id}, preload: [:org])
       assert file.org == org1
     end
 
-    test "get/2 orders by the order_by param", %{a: a, b: b, c: c} do
-      assert {:ok, [^c, ^b, ^a]} = Files.get(%{order_by: [desc: :id]})
-      assert {:ok, [^c, ^b, ^a]} = Files.get(%{"order_by" => "-id"})
-      assert {:ok, [^b, ^c, ^a]} = Files.get(%{"order_by" => "-size,name"})
-      assert {:ok, [^b, ^c, ^a]} = Files.get(%{"order_by" => "-size, name"})
+    test "get_many/2 orders by the order_by param", %{a: a, b: b, c: c} do
+      assert {:ok, [^c, ^b, ^a]} = Files.get_many(%{order_by: [desc: :id]})
+      assert {:ok, [^c, ^b, ^a]} = Files.get_many(%{"order_by" => "-id"})
+      assert {:ok, [^b, ^c, ^a]} = Files.get_many(%{"order_by" => "-size,name"})
+      assert {:ok, [^b, ^c, ^a]} = Files.get_many(%{"order_by" => "-size, name"})
 
       assert {:ok, [^c, ^b, ^a]} =
-               Files.get(%{"order_by" => "name, -id", "limit" => 9})
+               Files.get_many(%{"order_by" => "name, -id", "limit" => 9})
                |> then(fn {:ok, l} -> {:ok, Enum.reverse(l)} end)
 
-      assert {:ok, [^b, ^c, ^a]} = Files.get(%{"order_by" => ["-size", "name"]})
-      assert {:ok, [^a, ^b, ^c]} = Files.get(%{order_by: :name})
+      assert {:ok, [^b, ^c, ^a]} = Files.get_many(%{"order_by" => ["-size", "name"]})
+      assert {:ok, [^a, ^b, ^c]} = Files.get_many(%{order_by: :name})
       assert {:ok, 3} = Files.count(%{order_by: "-id"})
     end
 
-    test "get/2 returns an error on an invalid order_by" do
+    test "get_many/2 returns an error on an invalid order_by" do
       for order_by <- ["nope", "-size,nope", [up: :size], 1, "org"] do
-        assert {:error, %Ecto.Changeset{errors: [order_by: _]}} = Files.get(%{order_by: order_by})
+        assert {:error, %Ecto.Changeset{errors: [order_by: _]}} =
+                 Files.get_many(%{order_by: order_by})
       end
     end
 
-    test "get_query/2 returns the query of get/2", %{org1: org1, a: a, b: b} do
+    test "get_query/2 returns the query of get_many/2", %{org1: org1, a: a, b: b} do
       assert {:ok, %Ecto.Query{} = query} = Files.get_query(%{org_id: org1.id})
       assert Repo.all(query) == [a, b]
       assert {:error, %Ecto.Changeset{}} = Files.get_query(%{id: "x"})
@@ -90,7 +115,7 @@ defmodule Durc.EctoTest do
     test "update/2 accepts the entity or its id", %{a: a} do
       assert {:ok, %File{name: "x"} = a, _old} = Files.update(a, %{name: "x"})
       assert {:ok, %File{name: "y"}, _old} = Files.update(a.id, %{name: "y"})
-      assert {:ok, [%File{name: "y"}]} = Files.get(%{id: a.id})
+      assert {:ok, [%File{name: "y"}]} = Files.get_many(%{id: a.id})
       assert {:error, %Ecto.Changeset{}} = Files.update(a.id, %{name: nil})
       assert {:error, :not_found} = Files.update(-1, %{name: "z"})
       assert {:error, :not_found} = Files.update(nil, %{name: "z"})
@@ -137,7 +162,7 @@ defmodule Durc.EctoTest do
 
       assert {:ok, %File{org: ^org2}} = Files.delete(d.id, opts)
       assert {:ok, %File{org: ^org1}} = Files.delete(a, opts)
-      assert {:ok, []} = Files.get(%{id: a.id})
+      assert {:ok, []} = Files.get_many(%{id: a.id})
     end
 
     test "the :changeset option picks the changeset", %{a: a} do
@@ -172,7 +197,7 @@ defmodule Durc.EctoTest do
     test "update/2 and delete/1 by id roll back on error", %{a: a} do
       assert {:error, %Ecto.Changeset{}} = Files.update(a.id, %{name: nil})
       refute Repo.in_transaction?()
-      assert {:ok, [^a]} = Files.get(%{id: a.id})
+      assert {:ok, [^a]} = Files.get_many(%{id: a.id})
     end
 
     test "update/2 and delete/1 by id work inside a transaction", %{a: a} do
@@ -185,7 +210,7 @@ defmodule Durc.EctoTest do
                  Repo.rollback(:oops)
                end)
 
-      assert {:ok, [%File{name: "x"}]} = Files.get(%{id: a.id})
+      assert {:ok, [%File{name: "x"}]} = Files.get_many(%{id: a.id})
     end
 
     test "an error inside a transaction of the caller does not roll it back", %{a: a} do
@@ -197,7 +222,7 @@ defmodule Durc.EctoTest do
                  Files.update(a.id, %{name: "x"})
                end)
 
-      assert {:ok, [%File{name: "x"}]} = Files.get(%{id: a.id})
+      assert {:ok, [%File{name: "x"}]} = Files.get_many(%{id: a.id})
     end
 
     # SQLite has no row lock: the error proves the lock is in the query
@@ -211,33 +236,33 @@ defmodule Durc.EctoTest do
     test "delete/1 accepts the entity or its id", %{a: a, b: b, c: c} do
       assert {:ok, %File{}} = Files.delete(a)
       assert {:ok, %File{}} = Files.delete(b.id)
-      assert {:ok, [^c]} = Files.get(%{})
+      assert {:ok, [^c]} = Files.get_many(%{})
       assert {:error, :not_found} = Files.delete(b.id)
     end
   end
 
   describe "options and overrides" do
     test "the query module validates the params", %{org1: org1, a: a, b: b} do
-      assert {:error, %Ecto.Changeset{errors: [org_id: _]}} = CustomFiles.get(%{})
+      assert {:error, %Ecto.Changeset{errors: [org_id: _]}} = CustomFiles.get_many(%{})
       assert {:error, %Ecto.Changeset{}} = CustomFiles.count(%{})
 
       # order_by: [desc: :name], default limit: 2
-      assert {:ok, [^b, ^a]} = CustomFiles.get(%{org_id: org1.id})
-      assert {:ok, [^a]} = CustomFiles.get(%{"org_id" => org1.id, "offset" => 1})
-      assert {:ok, [^a, ^b]} = CustomFiles.get(%{"org_id" => org1.id, "order_by" => "name"})
+      assert {:ok, [^b, ^a]} = CustomFiles.get_many(%{org_id: org1.id})
+      assert {:ok, [^a]} = CustomFiles.get_many(%{"org_id" => org1.id, "offset" => 1})
+      assert {:ok, [^a, ^b]} = CustomFiles.get_many(%{"org_id" => org1.id, "order_by" => "name"})
 
       # only name is an order field of the query module
       assert {:error, %Ecto.Changeset{errors: [order_by: _]}} =
-               CustomFiles.get(%{org_id: org1.id, order_by: "size"})
+               CustomFiles.get_many(%{org_id: org1.id, order_by: "size"})
 
       # size is not a field of the query module
-      assert {:ok, [^b, ^a]} = CustomFiles.get(%{org_id: org1.id, size: 1})
+      assert {:ok, [^b, ^a]} = CustomFiles.get_many(%{org_id: org1.id, size: 1})
     end
 
-    test "get/1 and count/1 use the overridden get_query/2", %{org1: org1, a: a, b: b} do
+    test "get_many/1 and count/1 use the overridden get_query/2", %{org1: org1, a: a, b: b} do
       assert {:ok, %File{deleted_at: ~U[2026-01-01 00:00:00Z]}} = CustomFiles.delete(b.id)
 
-      assert {:ok, [^a]} = CustomFiles.get(%{org_id: org1.id})
+      assert {:ok, [^a]} = CustomFiles.get_many(%{org_id: org1.id})
       assert {:ok, 1} = CustomFiles.count(%{org_id: org1.id})
       assert {:ok, 2} = Files.count(%{org_id: org1.id})
       assert {:error, :not_found} = CustomFiles.delete(-1)
@@ -254,39 +279,40 @@ defmodule Durc.EctoTest do
 
   describe "nil as value" do
     test "every field is a filter", %{a: a, b: b, c: c} do
-      assert {:ok, [^c]} = TreeFiles.get(%{size: 2})
-      assert {:ok, [^a]} = TreeFiles.get(%{name: "a"})
-      assert {:ok, [^b]} = TreeFiles.get(%{name: "b", parent_id: a.id})
+      assert {:ok, [^c]} = TreeFiles.get_many(%{size: 2})
+      assert {:ok, [^a]} = TreeFiles.get_many(%{name: "a"})
+      assert {:ok, [^b]} = TreeFiles.get_many(%{name: "b", parent_id: a.id})
     end
 
     test "a :nil_as_value field filters nil when missing or nil", %{org1: org1, a: a, b: b, c: c} do
-      assert {:ok, [^a, ^c]} = TreeFiles.get(%{})
-      assert {:ok, [^a, ^c]} = TreeFiles.get(%{"parent_id" => nil})
-      assert {:ok, [^a]} = TreeFiles.get(%{org_id: org1.id})
-      assert {:ok, [^b]} = TreeFiles.get(%{org_id: org1.id, parent_id: a.id})
-      assert {:ok, []} = TreeFiles.get(%{id: b.id})
+      assert {:ok, [^a, ^c]} = TreeFiles.get_many(%{})
+      assert {:ok, [^a, ^c]} = TreeFiles.get_many(%{"parent_id" => nil})
+      assert {:ok, [^a]} = TreeFiles.get_many(%{org_id: org1.id})
+      assert {:ok, [^b]} = TreeFiles.get_many(%{org_id: org1.id, parent_id: a.id})
+      assert {:ok, []} = TreeFiles.get_many(%{id: b.id})
       assert {:ok, 2} = TreeFiles.count(%{})
       assert {:ok, 1} = TreeFiles.count(%{parent_id: a.id})
     end
 
     test ":any removes the filter of a field", %{org1: org1, a: a, b: b, c: c} do
-      assert {:ok, [^a, ^b, ^c]} = TreeFiles.get(%{parent_id: :any})
-      assert {:ok, [^a, ^b, ^c]} = TreeFiles.get(%{"parent_id" => :any})
-      assert {:ok, [^a, ^b]} = TreeFiles.get(%{org_id: org1.id, parent_id: :any})
-      assert {:ok, [^b]} = TreeFiles.get(%{id: b.id, parent_id: :any})
+      assert {:ok, [^a, ^b, ^c]} = TreeFiles.get_many(%{parent_id: :any})
+      assert {:ok, [^a, ^b, ^c]} = TreeFiles.get_many(%{"parent_id" => :any})
+      assert {:ok, [^a, ^b]} = TreeFiles.get_many(%{org_id: org1.id, parent_id: :any})
+      assert {:ok, [^b]} = TreeFiles.get_many(%{id: b.id, parent_id: :any})
       assert {:ok, 3} = TreeFiles.count(%{parent_id: :any})
 
       # also for a plain field, and without the option
-      assert {:ok, [^a, ^c]} = TreeFiles.get(%{org_id: :any})
-      assert {:ok, [^a, ^b, ^c]} = Files.get(%{parent_id: :any, size: :any})
+      assert {:ok, [^a, ^c]} = TreeFiles.get_many(%{org_id: :any})
+      assert {:ok, [^a, ^b, ^c]} = Files.get_many(%{parent_id: :any, size: :any})
 
       # the string of a request is not the special value
       assert {:error, %Ecto.Changeset{errors: [parent_id: _]}} =
-               TreeFiles.get(%{"parent_id" => "any"})
+               TreeFiles.get_many(%{"parent_id" => "any"})
     end
 
     test ":any does not skip a required param of the query module" do
-      assert {:error, %Ecto.Changeset{errors: [org_id: _]}} = CustomFiles.get(%{org_id: :any})
+      assert {:error, %Ecto.Changeset{errors: [org_id: _]}} =
+               CustomFiles.get_many(%{org_id: :any})
     end
 
     test "update and delete by id are not affected", %{b: b} do

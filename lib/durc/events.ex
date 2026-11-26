@@ -23,7 +23,8 @@ defmodule Durc.Events do
       # MyApp.Files.Crud.update(file_or_id, %{name: "b.txt"}, [])
       # MyApp.Files.handle_event(:update, old, new, [])
 
-  The reads (`get_query/2`, `get/2`, `count/1`) only call the CRUD module.
+  The reads (`get_query/2`, `get_many/2`, `get/2`, `count/1`) only call the
+  CRUD module.
 
   ## The options of an operation
 
@@ -78,7 +79,7 @@ defmodule Durc.Events do
           end
 
           params = %{organization_id: "o1"}
-          MyApp.Files.get(params)    # the root files of o1
+          MyApp.Files.get_many(params)    # the root files of o1
           MyApp.Files.topic(params)  # "File/id:*/organization_id:o1/parent_id:nil"
 
   Then the topic and the query of the same params select the same entities.
@@ -87,7 +88,7 @@ defmodule Durc.Events do
   with `Durc.Ecto`, in the query:
 
       params = %{organization_id: "o1", parent_id: :any}
-      MyApp.Files.get(params)    # every file of o1
+      MyApp.Files.get_many(params)    # every file of o1
       MyApp.Files.topic(params)  # "File/id:*/organization_id:o1/parent_id:*"
 
   A filter that is not a topic key (like `name`) is not in the topic: the
@@ -143,7 +144,7 @@ defmodule Durc.Events do
   Returns the topic to subscribe to for the entities that match `params`.
 
   A listener of `topic(params)` receives the events of every entity
-  that `c:Durc.Crud.get/2` returns for the same `params`.
+  that `c:Durc.Crud.get_many/2` returns for the same `params`.
   """
   @callback topic(Durc.Crud.params()) :: topic()
 
@@ -199,6 +200,9 @@ defmodule Durc.Events do
       def get_query(params, opts \\ []), do: @durc_events.crud.get_query(params, opts)
 
       @impl Durc.Crud
+      def get_many(params, opts \\ []), do: @durc_events.crud.get_many(params, opts)
+
+      @impl Durc.Crud
       def get(params, opts \\ []), do: @durc_events.crud.get(params, opts)
 
       @impl Durc.Crud
@@ -252,6 +256,8 @@ defmodule Durc.Events do
 
       defoverridable get_query: 1,
                      get_query: 2,
+                     get_many: 1,
+                     get_many: 2,
                      get: 1,
                      get: 2,
                      count: 1,

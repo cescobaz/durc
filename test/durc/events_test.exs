@@ -29,11 +29,13 @@ defmodule Durc.EventsTest do
   test "the reads call the CRUD module", %{org: org, a: a, b: b} do
     params = %{org_id: org.id}
 
-    assert FileEvents.get(params) == CustomFiles.get(params)
-    assert {:ok, [^b, ^a]} = FileEvents.get(params)
+    assert FileEvents.get_many(params) == CustomFiles.get_many(params)
+    assert {:ok, [^b, ^a]} = FileEvents.get_many(params)
     assert {:ok, 2} = FileEvents.count(params)
+    assert {:error, :too_many_results} = FileEvents.get(params)
+    assert {:ok, ^a} = FileEvents.get(%{org_id: org.id, order_by: "name", limit: 1})
     assert {:ok, %Ecto.Query{}} = FileEvents.get_query(params)
-    assert {:error, %Ecto.Changeset{}} = FileEvents.get(%{})
+    assert {:error, %Ecto.Changeset{}} = FileEvents.get_many(%{})
     refute_received {:event, _, _, _, _, _}
   end
 
@@ -157,7 +159,7 @@ defmodule Durc.EventsTest do
 
   # TreeFiles has nil_as_value: [:parent_id] and TreeFileEvents has the
   # {:parent_id, :nil_as_value} topic key: a correct configuration.
-  # The entities of get(params) are the entities with topic(params) in their topics
+  # The entities of get_many(params) are the entities with topic(params) in their topics
   test "the query and the topic of the same params select the same entities",
        %{org: org, a: a, b: b} do
     {:ok, c} = Files.create(%{name: "c", org_id: org.id, parent_id: a.id})
@@ -174,7 +176,7 @@ defmodule Durc.EventsTest do
       end
 
     for params <- all_params do
-      {:ok, by_query} = TreeFiles.get(params)
+      {:ok, by_query} = TreeFiles.get_many(params)
       topic = TreeFileEvents.topic(params)
 
       # name is a filter but not a topic key: the topic is wider than the query

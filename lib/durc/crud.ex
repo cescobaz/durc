@@ -8,7 +8,8 @@ defmodule Durc.Crud do
   ## Rules
 
     * Every callback returns `{:ok, value}` or `{:error, reason}`.
-    * `c:get/2` takes `params` and always returns a list.
+    * `c:get_many/2` and `c:get/2` take the same `params`: `c:get_many/2`
+      returns a list, `c:get/2` returns the one entity that matches.
     * `c:update/3` and `c:delete/2` work on one entity, given the entity
       or its id.
     * `c:update/3` returns the entity after and before: `{:ok, new, old}`.
@@ -32,9 +33,19 @@ defmodule Durc.Crud do
         end
 
         @impl true
-        def get(params, opts \\\\ []) do
+        def get_many(params, opts \\\\ []) do
           with {:ok, query} <- get_query(params, opts) do
             {:ok, Enum.filter(MyApp.Store.all(:users), query)}
+          end
+        end
+
+        @impl true
+        def get(params, opts \\\\ []) do
+          case get_many(params, opts) do
+            {:ok, [user]} -> {:ok, user}
+            {:ok, []} -> {:error, :not_found}
+            {:ok, _users} -> {:error, :too_many_results}
+            {:error, reason} -> {:error, reason}
           end
         end
 
@@ -79,12 +90,24 @@ defmodule Durc.Crud do
 
   Always returns a list, also for zero or one entity.
   """
-  @callback get(params(), opts()) :: result([entity()])
+  @callback get_many(params(), opts()) :: result([entity()])
+
+  @doc """
+  Gets the one entity that matches `params`.
+
+  It takes the same `params` and `opts` as `c:get_many/2`, and returns:
+
+    * `{:ok, entity}` - exactly one entity matches;
+    * `{:error, :not_found}` - no entity matches;
+    * `{:error, :too_many_results}` - more than one entity matches;
+    * any error of `c:get_many/2`.
+  """
+  @callback get(params(), opts()) :: result(entity())
 
   @doc """
   Counts the entities that match `params`.
 
-  Uses the same filters as `c:get/2` and ignores the pagination.
+  Uses the same filters as `c:get_many/2` and ignores the pagination.
   """
   @callback count(params()) :: result(non_neg_integer())
 
