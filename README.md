@@ -64,11 +64,11 @@ defmodule MyApp.Files do
     crud: MyApp.Files.Crud,
     name: "File",
     topic_keys: [:id, :organization_id],
-    event_handler: MyApp.Crud.Events
+    adapter: MyApp.EventsAdapter
 end
 
-defmodule MyApp.Crud.Events do
-  use Durc.EventHandler
+defmodule MyApp.EventsAdapter do
+  use Durc.Events.Adapter
 
   @impl true
   def handle_event(events, action, old, new, _opts) do

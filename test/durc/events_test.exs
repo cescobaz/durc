@@ -3,8 +3,8 @@ defmodule Durc.EventsTest do
 
   alias Durc.Test.{CustomFiles, File, FileEvents, Files, Org, Repo, PlainFileEvents}
   alias Durc.Test.{TreeFileEvents, TreeFiles}
-  alias Durc.Test.Events, as: Handler
-  alias Durc.Test.{PrefixEvents, PrefixFileEvents}
+  alias Durc.Test.EventsAdapter, as: Adapter
+  alias Durc.Test.{PrefixAdapter, PrefixFileEvents}
 
   setup do
     Repo.delete_all(File)
@@ -63,7 +63,7 @@ defmodule Durc.EventsTest do
     assert_received {:event, FileEvents, :delete, ^deleted, nil, []}
   end
 
-  test "the :event option is passed to the handler", %{a: a} do
+  test "the :event option is passed to the adapter", %{a: a} do
     assert {:ok, d} = FileEvents.create(%{name: "d"}, event: [actor: 1])
     assert_received {:event, _, :create, _, _, [actor: 1]}
 
@@ -86,7 +86,7 @@ defmodule Durc.EventsTest do
 
     assert_received {:event, FileEvents, :update, ^old, ^new, [actor: 1]}
 
-    # without :event, the handler gets []
+    # without :event, the adapter gets []
     assert {:ok, _, _} = FileEvents.update(a, %{size: 6}, changeset: :size_changeset)
     assert_received {:event, FileEvents, :update, _, _, []}
   end
@@ -99,7 +99,7 @@ defmodule Durc.EventsTest do
     end
 
     defmodule EchoEvents do
-      use Durc.Events, crud: EchoCrud, event_handler: Durc.Test.NoSubscribeEvents
+      use Durc.Events, crud: EchoCrud, adapter: Durc.Test.NoSubscribeAdapter
     end
 
     opts = [x: 1, event: [actor: 1]]
@@ -118,10 +118,10 @@ defmodule Durc.EventsTest do
   end
 
   test "topic/1 and topics/1 use the name and the topic keys", %{org: org, a: a} do
-    assert Handler.topic(FileEvents, %{org_id: org.id}) == "File/id:*/org_id:#{org.id}"
-    assert Handler.topic(FileEvents, %{org_id: org.id}) in Handler.topics(FileEvents, a)
+    assert Adapter.topic(FileEvents, %{org_id: org.id}) == "File/id:*/org_id:#{org.id}"
+    assert Adapter.topic(FileEvents, %{org_id: org.id}) in Adapter.topics(FileEvents, a)
 
-    assert Handler.topic(TreeFileEvents, %{org_id: org.id}) ==
+    assert Adapter.topic(TreeFileEvents, %{org_id: org.id}) ==
              "File/id:*/org_id:#{org.id}/parent_id:nil"
   end
 
@@ -129,38 +129,38 @@ defmodule Durc.EventsTest do
     {:ok, x, ^a} = Files.update(a, %{org_id: nil})
 
     # id: both; org_id: each its own + *
-    assert Handler.topics(FileEvents, a) == [
+    assert Adapter.topics(FileEvents, a) == [
              "File/id:#{a.id}/org_id:#{a.org_id}",
              "File/id:#{a.id}/org_id:*",
              "File/id:*/org_id:#{a.org_id}",
              "File/id:*/org_id:*"
            ]
 
-    topics = Handler.topics(FileEvents, [a, x])
+    topics = Adapter.topics(FileEvents, [a, x])
     assert topics == Enum.uniq(topics)
 
     assert Enum.sort(topics) ==
-             Enum.sort(Enum.uniq(Handler.topics(FileEvents, a) ++ Handler.topics(FileEvents, x)))
+             Enum.sort(Enum.uniq(Adapter.topics(FileEvents, a) ++ Adapter.topics(FileEvents, x)))
 
     assert length(topics) == 4
 
     # nil is skipped: the old of a create, the new of a delete
-    assert Handler.topics(FileEvents, [nil, a]) == Handler.topics(FileEvents, a)
-    assert Handler.topics(FileEvents, [a, nil]) == Handler.topics(FileEvents, a)
-    assert Handler.topics(FileEvents, [a, a]) == Handler.topics(FileEvents, a)
-    assert Handler.topics(FileEvents, [nil, nil]) == []
-    assert Handler.topics(FileEvents, []) == []
+    assert Adapter.topics(FileEvents, [nil, a]) == Adapter.topics(FileEvents, a)
+    assert Adapter.topics(FileEvents, [a, nil]) == Adapter.topics(FileEvents, a)
+    assert Adapter.topics(FileEvents, [a, a]) == Adapter.topics(FileEvents, a)
+    assert Adapter.topics(FileEvents, [nil, nil]) == []
+    assert Adapter.topics(FileEvents, []) == []
   end
 
   test "a :nil_as_value topic key reads nil as a value", %{a: a, b: b} do
-    assert Handler.topic(TreeFileEvents, %{}) == "File/id:*/org_id:*/parent_id:nil"
+    assert Adapter.topic(TreeFileEvents, %{}) == "File/id:*/org_id:*/parent_id:nil"
     # nil is a value like any other: the value and *
-    assert length(Handler.topics(TreeFileEvents, a)) == 8
-    assert length(Handler.topics(TreeFileEvents, b)) == 8
-    assert "File/id:*/org_id:*/parent_id:nil" in Handler.topics(TreeFileEvents, a)
-    assert "File/id:*/org_id:*/parent_id:*" in Handler.topics(TreeFileEvents, a)
-    assert "File/id:*/org_id:*/parent_id:#{a.id}" in Handler.topics(TreeFileEvents, b)
-    assert "File/id:*/org_id:*/parent_id:*" in Handler.topics(TreeFileEvents, b)
+    assert length(Adapter.topics(TreeFileEvents, a)) == 8
+    assert length(Adapter.topics(TreeFileEvents, b)) == 8
+    assert "File/id:*/org_id:*/parent_id:nil" in Adapter.topics(TreeFileEvents, a)
+    assert "File/id:*/org_id:*/parent_id:*" in Adapter.topics(TreeFileEvents, a)
+    assert "File/id:*/org_id:*/parent_id:#{a.id}" in Adapter.topics(TreeFileEvents, b)
+    assert "File/id:*/org_id:*/parent_id:*" in Adapter.topics(TreeFileEvents, b)
   end
 
   # TreeFiles has nil_as_value: [:parent_id] and TreeFileEvents has the
@@ -183,12 +183,12 @@ defmodule Durc.EventsTest do
 
     for params <- all_params do
       {:ok, by_query} = TreeFiles.get_many(params)
-      topic = Handler.topic(TreeFileEvents, params)
+      topic = Adapter.topic(TreeFileEvents, params)
 
       # name is a filter but not a topic key: the topic is wider than the query
       by_topic =
         Enum.filter(files, fn file ->
-          topic in Handler.topics(TreeFileEvents, file) and
+          topic in Adapter.topics(TreeFileEvents, file) and
             (params.name == nil or file.name == params.name)
         end)
 
@@ -197,8 +197,8 @@ defmodule Durc.EventsTest do
   end
 
   test "without the other options: the module is the name, :id the key", %{a: a} do
-    assert Handler.topic(PlainFileEvents, %{}) == "Durc.Test.PlainFileEvents/id:*"
-    assert length(Handler.topics(PlainFileEvents, a)) == 2
+    assert Adapter.topic(PlainFileEvents, %{}) == "Durc.Test.PlainFileEvents/id:*"
+    assert length(Adapter.topics(PlainFileEvents, a)) == 2
 
     refute function_exported?(PlainFileEvents, :handle_event, 4)
     assert {:ok, x, ^a} = PlainFileEvents.update(a, %{name: "x"})
@@ -210,17 +210,17 @@ defmodule Durc.EventsTest do
     refute function_exported?(FileEvents, :topics, 1)
   end
 
-  test "the handler can override topic/2 and topics/2", %{a: a} do
-    assert PrefixEvents.topic(PrefixFileEvents, %{id: a.id}) == "v2:File/id:#{a.id}"
-    assert PrefixEvents.topics(PrefixFileEvents, a) == ["v2:File/id:#{a.id}", "v2:File/id:*"]
+  test "the adapter can override topic/2 and topics/2", %{a: a} do
+    assert PrefixAdapter.topic(PrefixFileEvents, %{id: a.id}) == "v2:File/id:#{a.id}"
+    assert PrefixAdapter.topics(PrefixFileEvents, a) == ["v2:File/id:#{a.id}", "v2:File/id:*"]
 
     assert {:ok, _, ^a} = PrefixFileEvents.update(a, %{name: "x"})
     assert_received {:topics, :update, ["v2:File/id:" <> _, "v2:File/id:*"]}
   end
 
-  test "the :event_handler option is required" do
-    assert_raise ArgumentError, ~r/expects the :event_handler option/, fn ->
-      defmodule NoHandler do
+  test "the :adapter option is required" do
+    assert_raise ArgumentError, ~r/expects the :adapter option/, fn ->
+      defmodule NoAdapter do
         use Durc.Events, crud: Durc.Test.Files
       end
     end
@@ -284,9 +284,9 @@ defmodule Durc.EventsTest do
     refute_received {:event, _, _, _, _, _}
   end
 
-  test "subscribe/2 and unsubscribe/2 call the handler with the params", %{org: org} do
+  test "subscribe/2 and unsubscribe/2 call the adapter with the params", %{org: org} do
     params = %{org_id: org.id}
-    topic = Handler.topic(FileEvents, params)
+    topic = Adapter.topic(FileEvents, params)
 
     assert :ok = FileEvents.subscribe(params)
     assert_received {:subscribe, FileEvents, ^params, ^topic, []}
@@ -299,12 +299,12 @@ defmodule Durc.EventsTest do
     assert_received {:unsubscribe, FileEvents, ^params, ^topic, []}
   end
 
-  test "subscribe/2 raises without a handler that can subscribe" do
+  test "subscribe/2 raises without a adapter that can subscribe" do
     defmodule NoSubscribe do
-      use Durc.Events, crud: Durc.Test.Files, event_handler: Durc.Test.NoSubscribeEvents
+      use Durc.Events, crud: Durc.Test.Files, adapter: Durc.Test.NoSubscribeAdapter
     end
 
-    assert_raise ArgumentError, ~r/needs Durc.Test.NoSubscribeEvents.subscribe\/3/, fn ->
+    assert_raise ArgumentError, ~r/needs Durc.Test.NoSubscribeAdapter.subscribe\/3/, fn ->
       NoSubscribe.subscribe(%{})
     end
 
@@ -320,20 +320,20 @@ defmodule Durc.EventsTest do
   end
 
   test "unknown or missing options raise" do
-    handler = Durc.Test.Events
+    adapter = Durc.Test.EventsAdapter
 
-    assert %{crud: Files, event_handler: ^handler, module: M} =
-             Durc.Events.__config__(M, crud: Files, event_handler: handler)
+    assert %{crud: Files, adapter: ^adapter, module: M} =
+             Durc.Events.__config__(M, crud: Files, adapter: adapter)
 
     assert_raise ArgumentError, fn ->
-      Durc.Events.__config__(M, crud: Files, event_handler: handler, x: 1)
+      Durc.Events.__config__(M, crud: Files, adapter: adapter, x: 1)
     end
 
     assert_raise ArgumentError, ~r/:crud/, fn ->
-      Durc.Events.__config__(M, event_handler: handler)
+      Durc.Events.__config__(M, adapter: adapter)
     end
 
-    assert_raise ArgumentError, ~r/:event_handler/, fn ->
+    assert_raise ArgumentError, ~r/:adapter/, fn ->
       Durc.Events.__config__(M, crud: Files)
     end
   end

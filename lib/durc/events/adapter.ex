@@ -1,10 +1,20 @@
-defmodule Durc.EventHandler do
+defmodule Durc.Events.Adapter do
   @moduledoc """
-  The behaviour of a module that handles the events of many resources: it
-  names the topics, publishes the events and subscribes the listeners.
+  The adapter between the events of the resources and the engine that
+  carries them, e.g. a `Phoenix.PubSub`.
 
-      defmodule MyApp.Crud.Events do
-        use Durc.EventHandler
+  An adapter is responsible for:
+
+    * the engine: where the events are published and how a listener
+      subscribes;
+    * the shape of the messages;
+    * the topics: which ones to use and how to build them (by default
+      with `Durc.Topics`).
+
+  One adapter serves many resources:
+
+      defmodule MyApp.EventsAdapter do
+        use Durc.Events.Adapter
 
         @impl true
         def handle_event(events, action, old, new, opts) do
@@ -27,11 +37,11 @@ defmodule Durc.EventHandler do
       end
 
       defmodule MyApp.Files do
-        use Durc.Events, crud: MyApp.Files.Crud, event_handler: MyApp.Crud.Events
+        use Durc.Events, crud: MyApp.Files.Crud, adapter: MyApp.EventsAdapter
       end
 
   Every callback gets the events module (`MyApp.Files`) as first argument,
-  and the raw data: the handler decides what to do with it.
+  and the raw data: the adapter decides what to do with it.
 
   ## Events
 
@@ -42,13 +52,13 @@ defmodule Durc.EventHandler do
 
   ## Topics
 
-  `use Durc.EventHandler` defines `c:topic/2` and `c:topics/2`, built by
+  `use Durc.Events.Adapter` defines `c:topic/2` and `c:topics/2`, built by
   `Durc.Topics` from the `:name` and the `:topic_keys` of the events module:
 
-      MyApp.Crud.Events.topic(MyApp.Files, %{organization_id: "o1"})
+      MyApp.EventsAdapter.topic(MyApp.Files, %{organization_id: "o1"})
       # "File/id:*/organization_id:o1"
 
-      MyApp.Crud.Events.topics(MyApp.Files, [old, new])
+      MyApp.EventsAdapter.topics(MyApp.Files, [old, new])
       # ["File/id:f1/organization_id:o1", "File/id:f1/organization_id:*", ...]
 
   Both can be overridden, to name the topics in another way:
@@ -65,9 +75,9 @@ defmodule Durc.EventHandler do
   `c:subscribe/3` with the same params:
 
       MyApp.Files.subscribe(%{organization_id: "o1"})
-      # MyApp.Crud.Events.subscribe(MyApp.Files, %{organization_id: "o1"}, [])
+      # MyApp.EventsAdapter.subscribe(MyApp.Files, %{organization_id: "o1"}, [])
 
-  The handler is free to do something else than one topic: subscribe to
+  The adapter is free to do something else than one topic: subscribe to
   more than one, refuse some params, use another transport.
 
   `c:subscribe/3` and `c:unsubscribe/3` are optional.
@@ -144,13 +154,13 @@ defmodule Durc.EventHandler do
 
   defmacro __using__(_opts) do
     quote do
-      @behaviour Durc.EventHandler
+      @behaviour Durc.Events.Adapter
 
-      @impl Durc.EventHandler
-      def topic(events, params), do: Durc.EventHandler.topic(events, params)
+      @impl Durc.Events.Adapter
+      def topic(events, params), do: Durc.Events.Adapter.topic(events, params)
 
-      @impl Durc.EventHandler
-      def topics(events, entities), do: Durc.EventHandler.topics(events, entities)
+      @impl Durc.Events.Adapter
+      def topics(events, entities), do: Durc.Events.Adapter.topics(events, entities)
 
       defoverridable topic: 2, topics: 2
     end

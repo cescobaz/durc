@@ -56,8 +56,8 @@ defmodule Durc.Test.FileQuery do
   end
 end
 
-defmodule Durc.Test.Events do
-  use Durc.EventHandler
+defmodule Durc.Test.EventsAdapter do
+  use Durc.Events.Adapter
 
   @impl true
   def handle_event(events, action, old, new, opts) do
@@ -77,8 +77,8 @@ defmodule Durc.Test.Events do
   end
 end
 
-defmodule Durc.Test.NoSubscribeEvents do
-  use Durc.EventHandler
+defmodule Durc.Test.NoSubscribeAdapter do
+  use Durc.Events.Adapter
 
   @impl true
   def handle_event(_events, _action, _old, _new, _opts), do: :ok
@@ -123,11 +123,11 @@ defmodule Durc.Test.FileEvents do
     crud: Durc.Test.CustomFiles,
     name: "File",
     topic_keys: [:id, :org_id],
-    event_handler: Durc.Test.Events
+    adapter: Durc.Test.EventsAdapter
 end
 
 defmodule Durc.Test.PlainFileEvents do
-  use Durc.Events, crud: Durc.Test.Files, event_handler: Durc.Test.Events
+  use Durc.Events, crud: Durc.Test.Files, adapter: Durc.Test.EventsAdapter
 end
 
 defmodule Durc.Test.TreeFiles do
@@ -141,12 +141,12 @@ defmodule Durc.Test.TreeFileEvents do
   use Durc.Events,
     crud: Durc.Test.TreeFiles,
     name: "File",
-    event_handler: Durc.Test.Events,
+    adapter: Durc.Test.EventsAdapter,
     topic_keys: [:id, :org_id, {:parent_id, :nil_as_value}]
 end
 
-defmodule Durc.Test.PrefixEvents do
-  use Durc.EventHandler
+defmodule Durc.Test.PrefixAdapter do
+  use Durc.Events.Adapter
 
   @impl true
   def handle_event(events, action, old, new, _opts) do
@@ -164,5 +164,5 @@ defmodule Durc.Test.PrefixFileEvents do
   use Durc.Events,
     crud: Durc.Test.Files,
     name: "File",
-    event_handler: Durc.Test.PrefixEvents
+    adapter: Durc.Test.PrefixAdapter
 end

@@ -12,16 +12,16 @@ defmodule Durc.Events do
           crud: MyApp.Files.Crud,
           name: "File",
           topic_keys: [:id, :organization_id, {:parent_id, :nil_as_value}],
-          event_handler: MyApp.Crud.Events
+          adapter: MyApp.EventsAdapter
       end
 
   `MyApp.Files` has the same API as `MyApp.Files.Crud` (it implements
   `Durc.Crud` too). Its `create/2`, `update/3` and `delete/2` call the
-  CRUD module, then the `:event_handler` when the operation succeeds:
+  CRUD module, then the `:adapter` when the operation succeeds:
 
       MyApp.Files.update(file_or_id, %{name: "b.txt"})
       # MyApp.Files.Crud.update(file_or_id, %{name: "b.txt"}, [])
-      # MyApp.Crud.Events.handle_event(MyApp.Files, :update, old, new, [])
+      # MyApp.EventsAdapter.handle_event(MyApp.Files, :update, old, new, [])
 
   The reads (`get_query/2`, `get_many/2`, `get/2`, `count/1`) only call the
   CRUD module.
@@ -31,15 +31,15 @@ defmodule Durc.Events do
   `create/2`, `update/3` and `delete/2` split their options in two:
 
     * the `:event` key holds the options of the event. Its value is passed
-      to the event handler, `[]` when the key is missing;
+      to the adapter, `[]` when the key is missing;
     * every other key is passed to the CRUD module.
 
-  So the handler never gets the options of the CRUD, and the CRUD never
+  So the adapter never gets the options of the CRUD, and the CRUD never
   gets the ones of the event:
 
       MyApp.Files.update(file, attrs, preload: [:organization], event: [actor: user])
       # MyApp.Files.Crud.update(file, attrs, preload: [:organization])
-      # MyApp.Crud.Events.handle_event(MyApp.Files, :update, old, new, actor: user)
+      # MyApp.EventsAdapter.handle_event(MyApp.Files, :update, old, new, actor: user)
 
   ## Options
 
@@ -50,10 +50,10 @@ defmodule Durc.Events do
       Defaults to the wrapper module.
     * `:topic_keys` - the fields that build the topics, a list of
       `t:Durc.Topics.key/0`. Defaults to `[:id]`. See "Topic keys".
-      The event handler reads `:name` and `:topic_keys` to name the
+      The adapter reads `:name` and `:topic_keys` to name the
       topics: the events module itself has no topic function.
-    * `:event_handler` - the module that handles the events, see
-      `Durc.EventHandler`. Required: without it the events go nowhere, and
+    * `:adapter` - the module that publishes the events, see
+      `Durc.Events.Adapter`. Required: without it the events go nowhere, and
       the pure CRUD module is all that is needed.
 
   ## Subscribe
@@ -63,9 +63,9 @@ defmodule Durc.Events do
       MyApp.Files.subscribe(%{organization_id: "o1"})
       MyApp.Files.unsubscribe(%{organization_id: "o1"})
 
-  It calls `subscribe/3` of the `:event_handler` with the params. The
-  handler knows where the events are published and how the topics are
-  named. See `Durc.EventHandler`.
+  It calls `subscribe/3` of the `:adapter` with the params. The
+  adapter knows where the events are published and how the topics are
+  named. See `Durc.Events.Adapter`.
 
   ## Topic keys
 
@@ -92,12 +92,12 @@ defmodule Durc.Events do
               crud: MyApp.Files.Crud,
               name: "File",
               topic_keys: [:id, :organization_id, {:parent_id, :nil_as_value}],
-              event_handler: MyApp.Crud.Events
+              adapter: MyApp.EventsAdapter
           end
 
           params = %{organization_id: "o1"}
           MyApp.Files.get_many(params)    # the root files of o1
-          MyApp.Crud.Events.topic(MyApp.Files, params)
+          MyApp.EventsAdapter.topic(MyApp.Files, params)
           # "File/id:*/organization_id:o1/parent_id:nil"
 
   Then the topic and the query of the same params select the same entities.
@@ -107,7 +107,7 @@ defmodule Durc.Events do
 
       params = %{organization_id: "o1", parent_id: :any}
       MyApp.Files.get_many(params)    # every file of o1
-      MyApp.Crud.Events.topic(MyApp.Files, params)
+      MyApp.EventsAdapter.topic(MyApp.Files, params)
       # "File/id:*/organization_id:o1/parent_id:*"
 
   A filter that is not a topic key (like `name`) is not in the topic: the
@@ -135,7 +135,7 @@ defmodule Durc.Events do
   ## Notify
 
   `notify(result, action, opts \\ [])` takes the result of an operation of
-  the CRUD module, calls the event handler when it is a success, and returns
+  the CRUD module, calls the adapter when it is a success, and returns
   the result:
 
       MyApp.Files.Crud.create(attrs) |> MyApp.Files.notify(:create)
@@ -143,7 +143,7 @@ defmodule Durc.Events do
       MyApp.Files.Crud.delete(id) |> MyApp.Files.notify(:delete)
 
   `opts` are the options of the event, passed as they are to
-  the event handler. See `notify/4` for the results it takes.
+  the adapter. See `notify/4` for the results it takes.
   """
 
   @typedoc "The name of an event topic, e.g. `\"File/id:*/organization_id:o1\"`."
@@ -156,7 +156,7 @@ defmodule Durc.Events do
   @type config :: %{
           required(:module) => module(),
           required(:crud) => module(),
-          required(:event_handler) => module(),
+          required(:adapter) => module(),
           optional(atom()) => term()
         }
 
@@ -164,7 +164,7 @@ defmodule Durc.Events do
   Subscribes the calling process to the events of the entities that match
   `params`.
 
-  The default calls `c:Durc.EventHandler.subscribe/3` of the `:event_handler`.
+  The default calls `c:Durc.Events.Adapter.subscribe/3` of the `:adapter`.
   """
   @callback subscribe(Durc.Crud.params(), opts :: keyword()) :: any()
 
@@ -172,13 +172,13 @@ defmodule Durc.Events do
   Unsubscribes the calling process from the events of the entities that
   match `params`.
 
-  The default calls `c:Durc.EventHandler.unsubscribe/3` of the `:event_handler`.
+  The default calls `c:Durc.Events.Adapter.unsubscribe/3` of the `:adapter`.
   """
   @callback unsubscribe(Durc.Crud.params(), opts :: keyword()) :: any()
 
   @optional_callbacks subscribe: 2, unsubscribe: 2
 
-  @options [:crud, :name, :topic_keys, :event_handler]
+  @options [:crud, :name, :topic_keys, :adapter]
 
   defmacro __using__(opts) do
     quote bind_quoted: [opts: opts] do
@@ -230,7 +230,7 @@ defmodule Durc.Events do
       end
 
       @doc """
-      Calls the event handler when `result` is the successful result of the
+      Calls the adapter when `result` is the successful result of the
       `action`, then returns `result`. See `Durc.Events.notify/4`.
       """
       def notify(result, action, opts \\ []) do
@@ -273,7 +273,7 @@ defmodule Durc.Events do
   def __config__(module, opts) do
     opts = Keyword.validate!(opts, @options)
 
-    for key <- [:crud, :event_handler] do
+    for key <- [:crud, :adapter] do
       (is_atom(opts[key]) and opts[key] != nil) ||
         raise ArgumentError, "use Durc.Events expects the #{inspect(key)} option to be a module"
     end
@@ -282,11 +282,11 @@ defmodule Durc.Events do
   end
 
   @doc """
-  Calls `c:Durc.EventHandler.handle_event/5` of the `:event_handler` of the
+  Calls `c:Durc.Events.Adapter.handle_event/5` of the `:adapter` of the
   `events` module when `result` is the successful result of the `action`,
   then returns `result`.
 
-  The handler gets the entity before and after the operation:
+  The adapter gets the entity before and after the operation:
 
   | action    | old               | new                |
   | --------- | ----------------- | ------------------ |
@@ -313,7 +313,7 @@ defmodule Durc.Events do
   A `use Durc.Events` module has the shorter `notify/3`:
   `MyApp.Files.notify(result, :update)`.
 
-  `opts` are the options of the event, passed as they are to the handler
+  `opts` are the options of the event, passed as they are to the adapter
   (here they are not under the `:event` key).
 
       MyApp.Files.Crud.update(id, attrs)
@@ -356,38 +356,38 @@ defmodule Durc.Events do
   end
 
   @doc """
-  Default `c:subscribe/2`: calls `c:Durc.EventHandler.subscribe/3` of the
-  `:event_handler` with the events module and the `params`.
+  Default `c:subscribe/2`: calls `c:Durc.Events.Adapter.subscribe/3` of the
+  `:adapter` with the events module and the `params`.
 
-  Raises when the `:event_handler` has no `subscribe/3`.
+  Raises when the `:adapter` has no `subscribe/3`.
   """
   @spec subscribe(config(), Durc.Crud.params(), keyword()) :: any()
   def subscribe(config, params, opts \\ []) do
-    handler!(config, :subscribe).subscribe(config.module, params, opts)
+    adapter!(config, :subscribe).subscribe(config.module, params, opts)
   end
 
   @doc """
-  Default `c:unsubscribe/2`: calls `c:Durc.EventHandler.unsubscribe/3` of
-  the `:event_handler` with the events module and the `params`.
+  Default `c:unsubscribe/2`: calls `c:Durc.Events.Adapter.unsubscribe/3` of
+  the `:adapter` with the events module and the `params`.
   """
   @spec unsubscribe(config(), Durc.Crud.params(), keyword()) :: any()
   def unsubscribe(config, params, opts \\ []) do
-    handler!(config, :unsubscribe).unsubscribe(config.module, params, opts)
+    adapter!(config, :unsubscribe).unsubscribe(config.module, params, opts)
   end
 
-  # Calls the event handler of the events module.
+  # Calls the adapter of the events module.
   defp handle_event(events, action, old, new, opts) do
-    events.__durc_events__().event_handler.handle_event(events, action, old, new, opts)
+    events.__durc_events__().adapter.handle_event(events, action, old, new, opts)
   end
 
-  # The event handler, which must have the optional `function`.
-  defp handler!(%{event_handler: handler} = config, function) do
-    if Code.ensure_loaded?(handler) and function_exported?(handler, function, 3) do
-      handler
+  # The adapter, which must have the optional `function`.
+  defp adapter!(%{adapter: adapter} = config, function) do
+    if Code.ensure_loaded?(adapter) and function_exported?(adapter, function, 3) do
+      adapter
     else
       raise ArgumentError,
-            "#{inspect(config.module)}.#{function}/2 needs #{inspect(handler)}.#{function}/3, " <>
-              "see Durc.EventHandler"
+            "#{inspect(config.module)}.#{function}/2 needs #{inspect(adapter)}.#{function}/3, " <>
+              "see Durc.Events.Adapter"
     end
   end
 end

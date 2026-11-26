@@ -17,8 +17,8 @@ defmodule Durc.Topics do
 
   ## Usage
 
-  `use Durc.EventHandler` uses it for the default
-  `c:Durc.EventHandler.topic/2` and `c:Durc.EventHandler.topics/2`, with
+  `use Durc.Events.Adapter` uses it for the default
+  `c:Durc.Events.Adapter.topic/2` and `c:Durc.Events.Adapter.topics/2`, with
   the `:name` and the `:topic_keys` of the events module. By hand:
 
       @topic_keys [:id, :organization_id, :parent_id]
