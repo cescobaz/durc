@@ -194,7 +194,7 @@ defmodule Durc.EventsTest do
     assert SilentFileEvents.topic(%{}) == "Durc.Test.SilentFileEvents/id:*"
     assert length(SilentFileEvents.topics(a)) == 2
 
-    assert :ok = SilentFileEvents.handle_event(:update, a, a, [])
+    refute function_exported?(SilentFileEvents, :handle_event, 4)
     assert {:ok, _, ^a} = SilentFileEvents.update(a, %{name: "x"})
     refute_received {:event, _, _, _, _, _}
   end
@@ -255,6 +255,36 @@ defmodule Durc.EventsTest do
     assert {:error, :not_found} = FileEvents.notify(returned, :update)
 
     refute_received {:event, _, _, _, _, _}
+  end
+
+  test "subscribe/2 and unsubscribe/2 call the handler with the topic of the params", %{org: org} do
+    params = %{org_id: org.id}
+    topic = FileEvents.topic(params)
+
+    assert :ok = FileEvents.subscribe(params)
+    assert_received {:subscribe, FileEvents, ^topic, []}
+
+    assert :ok = FileEvents.subscribe(%{"org_id" => org.id}, x: 1)
+    assert_received {:subscribe, FileEvents, ^topic, [x: 1]}
+
+    assert :ok = FileEvents.unsubscribe(params)
+    assert_received {:unsubscribe, FileEvents, ^topic, []}
+  end
+
+  test "subscribe/2 raises without a handler that can subscribe" do
+    assert_raise ArgumentError, ~r/needs the :event_handler option/, fn ->
+      SilentFileEvents.subscribe(%{})
+    end
+
+    defmodule NoSubscribe do
+      use Durc.Events, crud: Durc.Test.Files, event_handler: Durc.Test.NoSubscribeEvents
+    end
+
+    assert_raise ArgumentError, ~r/needs Durc.Test.NoSubscribeEvents.subscribe\/3/, fn ->
+      NoSubscribe.subscribe(%{})
+    end
+
+    assert_raise ArgumentError, ~r/unsubscribe\/3/, fn -> NoSubscribe.unsubscribe(%{}) end
   end
 
   test "notify/4 returns the errors untouched" do

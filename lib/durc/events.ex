@@ -17,11 +17,11 @@ defmodule Durc.Events do
 
   `MyApp.Files` has the same API as `MyApp.Files.Crud` (it implements
   `Durc.Crud` too). Its `create/2`, `update/3` and `delete/2` call the
-  CRUD module, then `handle_event/4` when the operation succeeds:
+  CRUD module, then the `:event_handler` when the operation succeeds:
 
       MyApp.Files.update(file_or_id, %{name: "b.txt"})
       # MyApp.Files.Crud.update(file_or_id, %{name: "b.txt"}, [])
-      # MyApp.Files.handle_event(:update, old, new, [])
+      # MyApp.Crud.Events.handle_event(MyApp.Files, :update, old, new, [])
 
   The reads (`get_query/2`, `get_many/2`, `get/2`, `count/1`) only call the
   CRUD module.
@@ -31,7 +31,7 @@ defmodule Durc.Events do
   `create/2`, `update/3` and `delete/2` split their options in two:
 
     * the `:event` key holds the options of the event. Its value is passed
-      to `handle_event/4`, `[]` when the key is missing;
+      to the event handler, `[]` when the key is missing;
     * every other key is passed to the CRUD module.
 
   So the handler never gets the options of the CRUD, and the CRUD never
@@ -39,7 +39,7 @@ defmodule Durc.Events do
 
       MyApp.Files.update(file, attrs, preload: [:organization], event: [actor: user])
       # MyApp.Files.Crud.update(file, attrs, preload: [:organization])
-      # MyApp.Files.handle_event(:update, old, new, actor: user)
+      # MyApp.Crud.Events.handle_event(MyApp.Files, :update, old, new, actor: user)
 
   ## Options
 
@@ -50,6 +50,19 @@ defmodule Durc.Events do
       Defaults to the wrapper module.
     * `:topic_keys` - the fields that build the topics, a list of
       `t:Durc.Topics.key/0`. Defaults to `[:id]`. See "Topic keys".
+    * `:event_handler` - the module that handles the events, see
+      `Durc.EventHandler`. By default the events are ignored.
+
+  ## Subscribe
+
+  A listener subscribes to the events of a query with `subscribe/2`:
+
+      MyApp.Files.subscribe(%{organization_id: "o1"})
+      MyApp.Files.unsubscribe(%{organization_id: "o1"})
+
+  It builds the topic of the params and calls `subscribe/3` of the
+  `:event_handler`, which knows where the events are published. See
+  `Durc.EventHandler`.
 
   ## Topic keys
 
@@ -116,7 +129,7 @@ defmodule Durc.Events do
   ## Notify
 
   `notify(result, action, opts \\ [])` takes the result of an operation of
-  the CRUD module, calls `handle_event/4` when it is a success, and returns
+  the CRUD module, calls the event handler when it is a success, and returns
   the result:
 
       MyApp.Files.Crud.create(attrs) |> MyApp.Files.notify(:create)
@@ -124,7 +137,7 @@ defmodule Durc.Events do
       MyApp.Files.Crud.delete(id) |> MyApp.Files.notify(:delete)
 
   `opts` are the options of the event, passed as they are to
-  `handle_event/4`. See `notify/4` for the results it takes.
+  the event handler. See `notify/4` for the results it takes.
   """
 
   @typedoc "The name of an event topic, e.g. `\"File/id:*/organization_id:o1\"`."
@@ -163,26 +176,21 @@ defmodule Durc.Events do
   @callback topics(Durc.Crud.entity() | [Durc.Crud.entity() | nil]) :: [topic()]
 
   @doc """
-  Handles the event of a successful create, update or delete.
+  Subscribes the calling process to the events of the entities that match
+  `params`: to the topic `topic(params)`.
 
-  | action    | old               | new                |
-  | --------- | ----------------- | ------------------ |
-  | `:create` | `nil`             | the created entity |
-  | `:update` | the entity before | the entity after   |
-  | `:delete` | the entity before | `nil`              |
-
-  `opts` are the options of the event: the value of the `:event` key of
-  the options of the operation. The returned value is ignored.
-
-  It can publish the event, e.g. to a `Phoenix.PubSub`, on the topics of
-  `old` and of `new`: `topics([old, new])`.
+  The default calls `c:Durc.EventHandler.subscribe/3` of the `:event_handler`.
   """
-  @callback handle_event(
-              action(),
-              old :: Durc.Crud.entity() | nil,
-              new :: Durc.Crud.entity() | nil,
-              Durc.Crud.opts()
-            ) :: any()
+  @callback subscribe(Durc.Crud.params(), opts :: keyword()) :: any()
+
+  @doc """
+  Unsubscribes the calling process from the topic `topic(params)`.
+
+  The default calls `c:Durc.EventHandler.unsubscribe/3` of the `:event_handler`.
+  """
+  @callback unsubscribe(Durc.Crud.params(), opts :: keyword()) :: any()
+
+  @optional_callbacks subscribe: 2, unsubscribe: 2
 
   @options [:crud, :name, :topic_keys, :event_handler]
 
@@ -236,7 +244,7 @@ defmodule Durc.Events do
       end
 
       @doc """
-      Calls `handle_event/4` when `result` is the successful result of the
+      Calls the event handler when `result` is the successful result of the
       `action`, then returns `result`. See `Durc.Events.notify/4`.
       """
       def notify(result, action, opts \\ []) do
@@ -250,8 +258,13 @@ defmodule Durc.Events do
       def topics(entity), do: Durc.Events.topics(@durc_events, entity)
 
       @impl Durc.Events
-      def handle_event(action, old, new, opts) do
-        Durc.Events.handle_event(@durc_events, action, old, new, opts)
+      def subscribe(params, opts \\ []) do
+        Durc.Events.subscribe(@durc_events, params, opts)
+      end
+
+      @impl Durc.Events
+      def unsubscribe(params, opts \\ []) do
+        Durc.Events.unsubscribe(@durc_events, params, opts)
       end
 
       defoverridable get_query: 1,
@@ -269,9 +282,12 @@ defmodule Durc.Events do
                      delete: 2,
                      topic: 1,
                      topics: 1,
-                     handle_event: 4,
                      notify: 2,
-                     notify: 3
+                     notify: 3,
+                     subscribe: 1,
+                     subscribe: 2,
+                     unsubscribe: 1,
+                     unsubscribe: 2
     end
   end
 
@@ -286,8 +302,17 @@ defmodule Durc.Events do
   end
 
   @doc """
-  Calls `c:handle_event/4` of the `events` module when `result` is the
-  successful result of the `action`, then returns `result`.
+  Calls `c:Durc.EventHandler.handle_event/5` of the `:event_handler` of the
+  `events` module when `result` is the successful result of the `action`,
+  then returns `result`. Without an `:event_handler`, the event is ignored.
+
+  The handler gets the entity before and after the operation:
+
+  | action    | old               | new                |
+  | --------- | ----------------- | ------------------ |
+  | `:create` | `nil`             | the created entity |
+  | `:update` | the entity before | the entity after   |
+  | `:delete` | the entity before | `nil`              |
 
   The expected results are the ones of `Durc.Crud`:
 
@@ -308,8 +333,8 @@ defmodule Durc.Events do
   A `use Durc.Events` module has the shorter `notify/3`:
   `MyApp.Files.notify(result, :update)`.
 
-  `opts` are the options of the event, passed as they are to
-  `c:handle_event/4` (here they are not under the `:event` key).
+  `opts` are the options of the event, passed as they are to the handler
+  (here they are not under the `:event` key).
 
       MyApp.Files.Crud.update(id, attrs)
       |> Durc.Events.notify(MyApp.Files, :update, actor: user)
@@ -332,17 +357,17 @@ defmodule Durc.Events do
   end
 
   def notify({:ok, new} = result, events, :create, opts) do
-    events.handle_event(:create, nil, new, opts)
+    handle_event(events, :create, nil, new, opts)
     result
   end
 
   def notify({:ok, new, old} = result, events, :update, opts) do
-    events.handle_event(:update, old, new, opts)
+    handle_event(events, :update, old, new, opts)
     result
   end
 
   def notify({:ok, old} = result, events, :delete, opts) do
-    events.handle_event(:delete, old, nil, opts)
+    handle_event(events, :delete, old, nil, opts)
     result
   end
 
@@ -377,16 +402,51 @@ defmodule Durc.Events do
   def topics(config, entity), do: topics(config, [entity])
 
   @doc """
-  Default `c:handle_event/4`: calls the `:event_handler`, if any, with the
-  wrapper module as first argument.
+  Default `c:subscribe/2`: calls `c:Durc.EventHandler.subscribe/3` of the
+  `:event_handler` with the topic of `params`.
+
+  Raises when there is no `:event_handler`, or when it has no `subscribe/3`.
   """
-  @spec handle_event(config(), action(), term(), term(), Durc.Crud.opts()) :: any()
-  def handle_event(%{event_handler: handler} = config, action, old, new, opts)
-      when handler != nil do
-    handler.handle_event(config.module, action, old, new, opts)
+  @spec subscribe(config(), Durc.Crud.params(), keyword()) :: any()
+  def subscribe(config, params, opts \\ []) do
+    handler!(config, :subscribe).subscribe(config.module, config.module.topic(params), opts)
   end
 
-  def handle_event(_config, _action, _old, _new, _opts), do: :ok
+  @doc """
+  Default `c:unsubscribe/2`: calls `c:Durc.EventHandler.unsubscribe/3` of
+  the `:event_handler` with the topic of `params`.
+  """
+  @spec unsubscribe(config(), Durc.Crud.params(), keyword()) :: any()
+  def unsubscribe(config, params, opts \\ []) do
+    handler!(config, :unsubscribe).unsubscribe(config.module, config.module.topic(params), opts)
+  end
+
+  # Calls the event handler of the events module, if any.
+  defp handle_event(events, action, old, new, opts) do
+    case Map.get(events.__durc_events__(), :event_handler) do
+      nil -> :ok
+      handler -> handler.handle_event(events, action, old, new, opts)
+    end
+  end
+
+  defp handler!(config, function) do
+    handler = Map.get(config, :event_handler)
+
+    cond do
+      handler == nil ->
+        raise ArgumentError,
+              "#{inspect(config.module)}.#{function}/2 needs the :event_handler option " <>
+                "of use Durc.Events"
+
+      Code.ensure_loaded?(handler) and function_exported?(handler, function, 3) ->
+        handler
+
+      true ->
+        raise ArgumentError,
+              "#{inspect(config.module)}.#{function}/2 needs #{inspect(handler)}.#{function}/3, " <>
+                "see Durc.EventHandler"
+    end
+  end
 
   defp name(%{name: name}) when name != nil, do: name
   defp name(config), do: config.module

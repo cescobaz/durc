@@ -63,6 +63,25 @@ defmodule Durc.Test.Events do
   def handle_event(events, action, old, new, opts) do
     send(self(), {:event, events, action, old, new, opts})
   end
+
+  @impl true
+  def subscribe(events, topic, opts) do
+    send(self(), {:subscribe, events, topic, opts})
+    :ok
+  end
+
+  @impl true
+  def unsubscribe(events, topic, opts) do
+    send(self(), {:unsubscribe, events, topic, opts})
+    :ok
+  end
+end
+
+defmodule Durc.Test.NoSubscribeEvents do
+  @behaviour Durc.EventHandler
+
+  @impl true
+  def handle_event(_events, _action, _old, _new, _opts), do: :ok
 end
 
 defmodule Durc.Test.Files do

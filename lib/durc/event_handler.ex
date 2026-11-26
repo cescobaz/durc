@@ -2,9 +2,9 @@ defmodule Durc.EventHandler do
   @moduledoc """
   The behaviour of a module that handles the events of many resources.
 
-  The default `c:Durc.Events.handle_event/4` of a `use Durc.Events` module
-  forwards the event to its `:event_handler`, with the module itself as
-  first argument:
+  A `use Durc.Events` module calls its `:event_handler` after every
+  successful create, update and delete, with the module itself as first
+  argument:
 
       defmodule MyApp.Crud.Events do
         @behaviour Durc.EventHandler
@@ -17,6 +17,12 @@ defmodule Durc.EventHandler do
             Phoenix.PubSub.broadcast(MyApp.PubSub, topic, {action, old, new, opts[:actor]})
           end
         end
+
+        @impl true
+        def subscribe(_events, topic, _opts), do: Phoenix.PubSub.subscribe(MyApp.PubSub, topic)
+
+        @impl true
+        def unsubscribe(_events, topic, _opts), do: Phoenix.PubSub.unsubscribe(MyApp.PubSub, topic)
       end
 
       defmodule MyApp.Files do
@@ -27,11 +33,30 @@ defmodule Durc.EventHandler do
   options of the operation, e.g.
   `MyApp.Files.update(file, attrs, event: [actor: user])`.
 
-  A listener subscribes to `MyApp.Files.topic(params)`.
+  A listener subscribes with `MyApp.Files.subscribe(params)`, which calls
+  `c:subscribe/3` with the topic of the params:
+
+      MyApp.Files.subscribe(%{organization_id: "o1"})
+      # MyApp.Crud.Events.subscribe(MyApp.Files, "File/id:*/organization_id:o1", [])
+
+  `c:subscribe/3` and `c:unsubscribe/3` are optional. Without them, a
+  listener subscribes by hand to `MyApp.Files.topic(params)`.
   """
 
   @doc """
-  Handles an event of the `events` module. See `c:Durc.Events.handle_event/4`.
+  Handles the event of a successful create, update or delete of the
+  `events` module.
+
+  | action    | old               | new                |
+  | --------- | ----------------- | ------------------ |
+  | `:create` | `nil`             | the created entity |
+  | `:update` | the entity before | the entity after   |
+  | `:delete` | the entity before | `nil`              |
+
+  `opts` are the options of the event. The returned value is ignored.
+
+  It can publish the event, e.g. to a `Phoenix.PubSub`, on the topics of
+  `old` and of `new`: `events.topics([old, new])`.
   """
   @callback handle_event(
               events :: module(),
@@ -40,4 +65,19 @@ defmodule Durc.EventHandler do
               new :: Durc.Crud.entity() | nil,
               Durc.Crud.opts()
             ) :: any()
+
+  @doc """
+  Subscribes the calling process to a `topic` of the `events` module.
+
+  `opts` are the options given to `subscribe/2` of the events module. The
+  returned value is returned to the caller.
+  """
+  @callback subscribe(events :: module(), Durc.Events.topic(), opts :: keyword()) :: any()
+
+  @doc """
+  Unsubscribes the calling process from a `topic` of the `events` module.
+  """
+  @callback unsubscribe(events :: module(), Durc.Events.topic(), opts :: keyword()) :: any()
+
+  @optional_callbacks subscribe: 3, unsubscribe: 3
 end

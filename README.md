@@ -76,10 +76,13 @@ defmodule MyApp.Crud.Events do
       Phoenix.PubSub.broadcast(MyApp.PubSub, topic, {action, old, new})
     end
   end
+
+  @impl true
+  def subscribe(_events, topic, _opts), do: Phoenix.PubSub.subscribe(MyApp.PubSub, topic)
 end
 
 # a listener
-Phoenix.PubSub.subscribe(MyApp.PubSub, MyApp.Files.topic(%{organization_id: "o1"}))
+MyApp.Files.subscribe(%{organization_id: "o1"})
 
 MyApp.Files.update(file, %{name: "b.txt"})
 ```
