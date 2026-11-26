@@ -27,8 +27,8 @@ if Code.ensure_loaded?(Ecto) do
       * `:query` - the module that validates the params. See "Params".
       * `:order_by` - the order of `get/2`, as in `Ecto.Query.order_by/3`.
         Defaults to the primary key, ascending.
-      * `:nil_as_nil` - the fields where a missing or `nil` param means
-        "the value is `nil`". See "Nil as nil". Defaults to `[]`.
+      * `:nil_as_value` - the fields where a missing or `nil` param means
+        "the value is `nil`". See "Nil as value". Defaults to `[]`.
       * `:lock` - whether `update/3` and `delete/2` lock the row (`FOR UPDATE`)
         when they read it by id. Defaults to `true` on PostgreSQL and MySQL,
         `false` on the other databases.
@@ -92,34 +92,32 @@ if Code.ensure_loaded?(Ecto) do
     makes a filter mandatory. Without an `order_by` field, the order can not
     be changed by the params.
 
-    ## Nil as nil
+    ## Nil as value
 
     By default a missing or `nil` param is not a filter. For the fields of
-    the `:nil_as_nil` option it is: the query selects the rows where the
+    the `:nil_as_value` option it is: the query selects the rows where the
     column is `NULL`.
 
         use Durc.Ecto,
           repo: MyApp.Repo,
           schema: MyApp.Files.File,
-          nil_as_nil: [:parent_id]
+          nil_as_value: [:parent_id]
 
         get(%{organization_id: "o1"})                    # parent_id IS NULL: the root files
         get(%{organization_id: "o1", parent_id: "p1"})   # parent_id = "p1"
 
-    There is then no way to get the files of every parent. `update/3` and
-    `delete/2` by id are not affected.
+    The special value `:any` asks for every value of the field:
 
-    ## Query spec
+        get(%{organization_id: "o1", parent_id: :any})   # no filter on parent_id
 
-    `get_query_spec/0` returns the fields of the query, see
-    `c:Durc.Crud.get_query_spec/0`:
+    `:any` works with every field and means "no filter". It is an atom, so
+    it can only come from the code, never from the params of a request.
 
-        MyApp.Files.Crud.get_query_spec()
-        # [:id, :name, :organization_id, {:parent_id, :nil_as_nil}]
+    `update/3` and `delete/2` by id are not affected.
 
-    The fields are the ones of the `:query` module when it is an Ecto
-    schema, or the ones of the `:schema`. The `:nil_as_nil` fields are
-    always part of it.
+    With `Durc.Events`, give the same fields the same option in its
+    `:topic_keys` (`{:parent_id, :nil_as_value}`), so the topic and the query
+    of the same params select the same entities.
 
     ## Options of `get/2` and `get_query/2`
 
@@ -158,7 +156,7 @@ if Code.ensure_loaded?(Ecto) do
 
     import Ecto.Query
 
-    @options [:repo, :schema, :query, :order_by, :nil_as_nil, :lock]
+    @options [:repo, :schema, :query, :order_by, :nil_as_value, :lock]
     @lock_adapters [Ecto.Adapters.Postgres, Ecto.Adapters.MyXQL]
     @pagination [:offset, :limit]
     @reserved [:order_by | @pagination]
@@ -202,9 +200,6 @@ if Code.ensure_loaded?(Ecto) do
           Durc.Ecto.delete(@durc_config, entity_or_id, opts)
         end
 
-        @impl Durc.Crud
-        def get_query_spec, do: Durc.Ecto.get_query_spec(@durc_config)
-
         defoverridable get_query: 1,
                        get_query: 2,
                        get: 1,
@@ -215,8 +210,7 @@ if Code.ensure_loaded?(Ecto) do
                        update: 2,
                        update: 3,
                        delete: 1,
-                       delete: 2,
-                       get_query_spec: 0
+                       delete: 2
       end
     end
 
@@ -239,10 +233,13 @@ if Code.ensure_loaded?(Ecto) do
     @spec get_query(config(), Durc.Crud.params(), Durc.Crud.opts()) ::
             Durc.Crud.result(Ecto.Query.t())
     def get_query(config, params, opts \\ []) do
+      {params, any} = pop_any(params)
+      nil_as_value = Enum.reject(Map.get(config, :nil_as_value) || [], &(to_string(&1) in any))
+
       with {:ok, validated} <- validate(config, params) do
         query =
           config.schema
-          |> filter(validated, config.module.get_query_spec())
+          |> filter(validated, nil_as_value: nil_as_value)
           |> order_by(^(Map.get(validated, :order_by) || order(config)))
           |> paginate(validated)
           |> preload(^Keyword.get(opts, :preload, []))
@@ -335,46 +332,35 @@ if Code.ensure_loaded?(Ecto) do
     Adds an equality filter for every value of `filters` that is not `nil`.
 
     `filters` is a map or a struct. The `:offset`, `:limit` and `:order_by`
-    keys are ignored.
+    keys are ignored. A value `:any` is not a filter.
 
         Durc.Ecto.filter(MyApp.Files.File, %{organization_id: "o1", parent_id: nil, limit: 10})
         # from f in MyApp.Files.File, where: f.organization_id == ^"o1"
 
-    `spec` is the spec of the query, see `c:Durc.Crud.get_query_spec/0`.
-    A `{field, :nil_as_nil}` field that is missing or `nil` in `filters`
-    adds an `IS NULL` filter:
+    ## Options
 
-        Durc.Ecto.filter(MyApp.Files.File, %{organization_id: "o1"}, [{:parent_id, :nil_as_nil}])
+      * `:nil_as_value` - a list of fields. A field of the list that is
+        missing or `nil` in `filters` adds an `IS NULL` filter:
+
+        Durc.Ecto.filter(MyApp.Files.File, %{organization_id: "o1"}, nil_as_value: [:parent_id])
         # from f in MyApp.Files.File,
         #   where: f.organization_id == ^"o1", where: is_nil(f.parent_id)
     """
-    @spec filter(Ecto.Queryable.t(), map(), [Durc.Crud.field_spec()]) :: Ecto.Query.t()
-    def filter(queryable, filters, spec \\ []) when is_map(filters) do
+    @spec filter(Ecto.Queryable.t(), map(), keyword()) :: Ecto.Query.t()
+    def filter(queryable, filters, opts \\ []) when is_map(filters) do
       filters = filters |> to_map() |> Map.drop(@reserved)
 
       query =
         Enum.reduce(filters, Ecto.Queryable.to_query(queryable), fn
           {_field, nil}, query -> query
+          {_field, :any}, query -> query
           {field, value}, query -> where(query, [e], field(e, ^field) == ^value)
         end)
 
-      for {field, :nil_as_nil} <- spec,
+      for field <- Keyword.get(opts, :nil_as_value, []),
           Map.get(filters, field) == nil,
           reduce: query do
         query -> where(query, [e], is_nil(field(e, ^field)))
-      end
-    end
-
-    @doc """
-    Default `c:Durc.Crud.get_query_spec/0`: the fields of the query, with
-    the `:nil_as_nil` option.
-    """
-    @spec get_query_spec(config()) :: [Durc.Crud.field_spec()]
-    def get_query_spec(config) do
-      nil_as_nil = Map.get(config, :nil_as_nil) || []
-
-      for field <- Enum.uniq(query_fields(config) ++ nil_as_nil) do
-        if field in nil_as_nil, do: {field, :nil_as_nil}, else: field
       end
     end
 
@@ -396,7 +382,7 @@ if Code.ensure_loaded?(Ecto) do
 
     # No query module: the fields of the schema are the filters.
     defp validate(%{schema: schema}, params) do
-      fields = schema_fields(schema)
+      fields = schema.__schema__(:fields) -- schema.__schema__(:embeds)
 
       types =
         fields
@@ -445,26 +431,21 @@ if Code.ensure_loaded?(Ecto) do
     defp lock?(%{lock: lock}) when is_boolean(lock), do: lock
     defp lock?(config), do: config.repo.__adapter__() in @lock_adapters
 
-    # The fields of the query module when it is an Ecto schema, else the
-    # fields of the schema.
-    defp query_fields(%{query: query}) when query != nil do
-      # ensure_compiled: this also runs while other modules are compiled
-      if match?({:module, _}, Code.ensure_compiled(query)) and
-           function_exported?(query, :__schema__, 1) do
-        query.__schema__(:fields) -- @reserved
-      else
-        []
-      end
-    end
-
-    defp query_fields(config), do: schema_fields(config.schema) -- @reserved
-
-    defp schema_fields(schema), do: schema.__schema__(:fields) -- schema.__schema__(:embeds)
-
     defp order(%{order_by: order_by}) when order_by != nil, do: order_by
     defp order(config), do: Enum.map(primary_key(config), &{:asc, &1})
 
     defp primary_key(config), do: config.schema.__schema__(:primary_key)
+
+    # Removes the params with the value `:any`: they are not filters and
+    # must not be validated. Returns the names of the removed params.
+    defp pop_any(params) when is_map(params) do
+      case for({key, :any} <- to_map(params), do: to_string(key)) do
+        [] -> {params, []}
+        any -> {Map.reject(to_map(params), fn {_key, value} -> value == :any end), any}
+      end
+    end
+
+    defp pop_any(params), do: {params, []}
 
     defp to_map(%_{} = struct), do: Map.from_struct(struct)
     defp to_map(map), do: map

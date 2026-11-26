@@ -96,7 +96,7 @@ defmodule Durc.Test.FileEvents do
   use Durc.Events,
     crud: Durc.Test.CustomFiles,
     name: "File",
-    topic_keys: [:org_id],
+    topic_keys: [:id, :org_id],
     event_handler: Durc.Test.Events
 end
 
@@ -108,12 +108,12 @@ defmodule Durc.Test.TreeFiles do
   use Durc.Ecto,
     repo: Durc.Test.Repo,
     schema: Durc.Test.File,
-    nil_as_nil: [:parent_id]
+    nil_as_value: [:parent_id]
 end
 
 defmodule Durc.Test.TreeFileEvents do
   use Durc.Events,
     crud: Durc.Test.TreeFiles,
     name: "File",
-    topic_keys: [:id, :org_id, :parent_id]
+    topic_keys: [:id, :org_id, {:parent_id, :nil_as_value}]
 end

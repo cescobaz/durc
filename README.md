@@ -9,7 +9,6 @@ One CRUD module per resource, all with the same API:
 - `update/3` and `delete/2` work on one entity, given the entity or its id
 - `update/3` returns the entity after and before: `{:ok, new, old}`
 - `get_query/2` turns params into the query of the storage
-- `get_query_spec/0` describes the fields of the query
 - no side effects: the events live on top, in `Durc.Events`
 
 Based on [How I design a CRUD module in Elixir](https://notes.burelli.xyz/posts/engineering/elixir/crud/).

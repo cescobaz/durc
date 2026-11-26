@@ -8,10 +8,10 @@ defmodule Durc.Topics do
       File/id:*/organization_id:o1/parent_id:*
 
   A listener subscribes to the one topic of its query (`topic/3`).
-  An event of an entity goes to every topic a listener can subscribe to
-  and that matches the entity (`topics/3`): each combination of every
-  key set to its value or `*`. So an entity with `n` keys is published
-  to at most `2^n` topics. Keep the keys few.
+  An event of an entity goes to every topic that matches the entity
+  (`topics/3`): each combination of every key set to its value or `*`.
+  So an entity with `n` keys is published to at most `2^n` topics. Keep
+  the keys few.
 
   Only equality filters can be topic keys.
 
@@ -45,19 +45,26 @@ defmodule Durc.Topics do
   With a plain key, a key that is missing or `nil` in the params means
   "any value" (`*`). There is no topic for the `nil` value.
 
-  With `{key, :nil_as_nil}`, it means "the value is `nil`". There is no
-  topic for any value (`*`). The query of the same params must then
-  select the `nil` values too. `Durc.Events` takes this option from
-  `c:Durc.Crud.get_query_spec/0`, so the two agree.
+  With `{key, :nil_as_value}`, the `nil` is a value like any other: a key
+  that is missing or `nil` in the params means "the value is `nil`", and
+  an entity with a `nil` value has the `nil` topic.
+
+  With both, the special value `:any` in the params means "any value"
+  (`*`). It is the only way to ask for any value of a `:nil_as_value` key.
+
+  The topic keys must match the query: a `{key, :nil_as_value}` key is
+  right only when the query of the same params selects the entities where
+  the key is `nil` (with `Durc.Ecto`, its `:nil_as_value` option).
   """
-  @type key :: atom() | String.t() | {atom() | String.t(), :nil_as_nil}
+  @type key :: atom() | String.t() | {atom() | String.t(), :nil_as_value}
 
   @doc """
   Returns the topic of the entities that match `params`.
 
   A key that is missing or `nil` in `params` matches any value, or only
-  the `nil` value for a `{key, :nil_as_nil}` key. Params
-  keys can be atoms or strings. Keys of `params` that are not in `keys`
+  the `nil` value for a `{key, :nil_as_value}` key. Params
+  keys can be atoms or strings. The value `:any` matches any value, with
+  every kind of key. Keys of `params` that are not in `keys`
   are ignored. The keys are sorted, so their order does not matter.
 
       iex> Durc.Topics.topic("File", [:organization_id, :id], %{organization_id: "o1"})
@@ -66,8 +73,11 @@ defmodule Durc.Topics do
       iex> Durc.Topics.topic("File", [:id, :organization_id], %{"id" => "f1", "limit" => 10})
       "File/id:f1/organization_id:*"
 
-      iex> Durc.Topics.topic("File", [:id, {:parent_id, :nil_as_nil}], %{})
+      iex> Durc.Topics.topic("File", [:id, {:parent_id, :nil_as_value}], %{})
       "File/id:*/parent_id:nil"
+
+      iex> Durc.Topics.topic("File", [:id, {:parent_id, :nil_as_value}], %{parent_id: :any})
+      "File/id:*/parent_id:*"
 
       iex> Durc.Topics.topic(:file, [:id], %{})
       "file/id:*"
@@ -82,6 +92,7 @@ defmodule Durc.Topics do
       for {key, nil_as} <- sort(keys) do
         case param(params, key) do
           nil -> segment(key, nil_as)
+          :any -> segment(key, "*")
           value -> segment(key, value)
         end
       end
@@ -92,13 +103,14 @@ defmodule Durc.Topics do
   @doc """
   Returns every topic an event of `entity` is published to.
 
-  These are the topics `topic/3` can return for params that match the
-  entity. The first topic is the most specific one.
+  Every key is set to its value and to `*`, in every combination. The
+  first topic is the most specific one.
 
-    * A plain key is set to its value and to `*`. A `nil` value gives
-      only `*`.
-    * A `{key, :nil_as_nil}` key is set only to its value. A `nil` value
-      gives `nil`.
+  A `nil` value depends on the key:
+
+    * a plain key has no topic for `nil`: it gives only `*`;
+    * a `{key, :nil_as_value}` key treats `nil` like any other value: it
+      gives `nil` and `*`.
 
       iex> Durc.Topics.topics("File", [:id, :organization_id], %{id: "f1", organization_id: "o1"})
       [
@@ -111,11 +123,16 @@ defmodule Durc.Topics do
       iex> Durc.Topics.topics("File", [:id, :parent_id], %{id: "f1", parent_id: nil})
       ["File/id:f1/parent_id:*", "File/id:*/parent_id:*"]
 
-      iex> Durc.Topics.topics("File", [:id, {:parent_id, :nil_as_nil}], %{id: "f1", parent_id: nil})
-      ["File/id:f1/parent_id:nil", "File/id:*/parent_id:nil"]
+      iex> Durc.Topics.topics("File", [:id, {:parent_id, :nil_as_value}], %{id: "f1", parent_id: nil})
+      [
+        "File/id:f1/parent_id:nil",
+        "File/id:f1/parent_id:*",
+        "File/id:*/parent_id:nil",
+        "File/id:*/parent_id:*"
+      ]
 
-      iex> Durc.Topics.topics("File", [:id, {:parent_id, :nil_as_nil}], %{id: "f1", parent_id: "p1"})
-      ["File/id:f1/parent_id:p1", "File/id:*/parent_id:p1"]
+      iex> Durc.Topics.topics("File", [{:parent_id, :nil_as_value}], %{parent_id: "p1"})
+      ["File/parent_id:p1", "File/parent_id:*"]
   """
   @spec topics(name(), [key()], map()) :: [Durc.Events.topic()]
   def topics(name, keys, entity)
@@ -126,9 +143,9 @@ defmodule Durc.Topics do
     |> Enum.reduce([[]], fn {key, nil_as}, acc ->
       values =
         case {Map.get(entity, key), nil_as} do
-          {nil, nil_as} -> [nil_as]
-          {value, "*"} -> [value, "*"]
-          {value, "nil"} -> [value]
+          {nil, "*"} -> ["*"]
+          {nil, "nil"} -> ["nil", "*"]
+          {value, _nil_as} -> [value, "*"]
         end
 
       for value <- values, rest <- acc, do: [segment(key, value) | rest]
@@ -141,7 +158,7 @@ defmodule Durc.Topics do
   defp sort(keys) do
     keys
     |> Enum.map(fn
-      {key, :nil_as_nil} -> {key, "nil"}
+      {key, :nil_as_value} -> {key, "nil"}
       key when is_atom(key) or is_binary(key) -> {key, "*"}
     end)
     |> Enum.uniq_by(fn {key, _nil_as} -> key end)

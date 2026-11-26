@@ -5,9 +5,6 @@ defmodule DurcTest do
     @behaviour Durc.Crud
 
     @impl true
-    def get_query_spec, do: [:id, :org, :name]
-
-    @impl true
     def get_query(params, _opts \\ [])
 
     def get_query(params, _opts) when is_map(params) do
@@ -83,7 +80,6 @@ defmodule DurcTest do
                delete: 2,
                get: 2,
                get_query: 2,
-               get_query_spec: 0,
                update: 3
              ]
   end

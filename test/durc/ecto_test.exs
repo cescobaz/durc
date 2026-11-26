@@ -174,24 +174,14 @@ defmodule Durc.EctoTest do
     end
   end
 
-  describe "query spec" do
-    test "get_query_spec/0 returns the fields of the query" do
-      assert Files.get_query_spec() == [:id, :name, :size, :parent_id, :deleted_at, :org_id]
-
-      assert TreeFiles.get_query_spec() ==
-               [:id, :name, :size, {:parent_id, :nil_as_nil}, :deleted_at, :org_id]
-
-      # the fields of the query module
-      assert CustomFiles.get_query_spec() == [:org_id]
-    end
-
+  describe "nil as value" do
     test "every field is a filter", %{a: a, b: b, c: c} do
       assert {:ok, [^c]} = TreeFiles.get(%{size: 2})
       assert {:ok, [^a]} = TreeFiles.get(%{name: "a"})
       assert {:ok, [^b]} = TreeFiles.get(%{name: "b", parent_id: a.id})
     end
 
-    test "a :nil_as_nil field filters nil when missing or nil", %{org1: org1, a: a, b: b, c: c} do
+    test "a :nil_as_value field filters nil when missing or nil", %{org1: org1, a: a, b: b, c: c} do
       assert {:ok, [^a, ^c]} = TreeFiles.get(%{})
       assert {:ok, [^a, ^c]} = TreeFiles.get(%{"parent_id" => nil})
       assert {:ok, [^a]} = TreeFiles.get(%{org_id: org1.id})
@@ -201,6 +191,26 @@ defmodule Durc.EctoTest do
       assert {:ok, 1} = TreeFiles.count(%{parent_id: a.id})
     end
 
+    test ":any removes the filter of a field", %{org1: org1, a: a, b: b, c: c} do
+      assert {:ok, [^a, ^b, ^c]} = TreeFiles.get(%{parent_id: :any})
+      assert {:ok, [^a, ^b, ^c]} = TreeFiles.get(%{"parent_id" => :any})
+      assert {:ok, [^a, ^b]} = TreeFiles.get(%{org_id: org1.id, parent_id: :any})
+      assert {:ok, [^b]} = TreeFiles.get(%{id: b.id, parent_id: :any})
+      assert {:ok, 3} = TreeFiles.count(%{parent_id: :any})
+
+      # also for a plain field, and without the option
+      assert {:ok, [^a, ^c]} = TreeFiles.get(%{org_id: :any})
+      assert {:ok, [^a, ^b, ^c]} = Files.get(%{parent_id: :any, size: :any})
+
+      # the string of a request is not the special value
+      assert {:error, %Ecto.Changeset{errors: [parent_id: _]}} =
+               TreeFiles.get(%{"parent_id" => "any"})
+    end
+
+    test ":any does not skip a required param of the query module" do
+      assert {:error, %Ecto.Changeset{errors: [org_id: _]}} = CustomFiles.get(%{org_id: :any})
+    end
+
     test "update and delete by id are not affected", %{b: b} do
       assert {:ok, %File{name: "x"}, ^b} = TreeFiles.update(b.id, %{name: "x"})
       assert {:ok, %File{}} = TreeFiles.delete(b.id)
@@ -208,11 +218,18 @@ defmodule Durc.EctoTest do
   end
 
   describe "helpers" do
-    test "filter/3 adds IS NULL for a :nil_as_nil field", %{a: a, b: b, c: c} do
-      keys = [:id, {:parent_id, :nil_as_nil}]
+    test "filter/3 adds IS NULL for a :nil_as_value field", %{a: a, b: b, c: c} do
+      opts = [nil_as_value: [:parent_id]]
 
-      assert Repo.all(File |> Durc.Ecto.filter(%{}, keys) |> order_by(:id)) == [a, c]
-      assert Repo.all(Durc.Ecto.filter(File, %{parent_id: a.id}, keys)) == [b]
+      assert Repo.all(File |> Durc.Ecto.filter(%{}, opts) |> order_by(:id)) == [a, c]
+      assert Repo.all(Durc.Ecto.filter(File, %{parent_id: a.id}, opts)) == [b]
+
+      assert Repo.all(File |> Durc.Ecto.filter(%{parent_id: :any}, opts) |> order_by(:id)) == [
+               a,
+               b,
+               c
+             ]
+
       assert Repo.all(File |> Durc.Ecto.filter(%{}) |> order_by(:id)) == [a, b, c]
     end
 

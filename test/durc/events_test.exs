@@ -33,7 +33,6 @@ defmodule Durc.EventsTest do
     assert {:ok, [^b, ^a]} = FileEvents.get(params)
     assert {:ok, 2} = FileEvents.count(params)
     assert {:ok, %Ecto.Query{}} = FileEvents.get_query(params)
-    assert FileEvents.get_query_spec() == CustomFiles.get_query_spec()
     assert {:error, %Ecto.Changeset{}} = FileEvents.get(%{})
     refute_received {:event, _, _, _, _, _}
   end
@@ -80,51 +79,26 @@ defmodule Durc.EventsTest do
   end
 
   test "topic/1 and topics/1 use the name and the topic keys", %{org: org, a: a} do
-    assert FileEvents.topic(%{org_id: org.id}) == "File/org_id:#{org.id}"
+    assert FileEvents.topic(%{org_id: org.id}) == "File/id:*/org_id:#{org.id}"
     assert FileEvents.topic(%{org_id: org.id}) in FileEvents.topics(a)
 
     assert TreeFileEvents.topic(%{org_id: org.id}) == "File/id:*/org_id:#{org.id}/parent_id:nil"
   end
 
-  test "a topic key takes its option from the query spec", %{a: a, b: b} do
-    # parent_id is :nil_as_nil in TreeFiles
+  test "a :nil_as_value topic key reads nil as a value", %{a: a, b: b} do
     assert TreeFileEvents.topic(%{}) == "File/id:*/org_id:*/parent_id:nil"
-    assert length(TreeFileEvents.topics(a)) == 4
-    assert Enum.all?(TreeFileEvents.topics(b), &String.ends_with?(&1, "parent_id:#{a.id}"))
+    # nil is a value like any other: the value and *
+    assert length(TreeFileEvents.topics(a)) == 8
+    assert length(TreeFileEvents.topics(b)) == 8
+    assert "File/id:*/org_id:*/parent_id:nil" in TreeFileEvents.topics(a)
+    assert "File/id:*/org_id:*/parent_id:*" in TreeFileEvents.topics(a)
+    assert "File/id:*/org_id:*/parent_id:#{a.id}" in TreeFileEvents.topics(b)
+    assert "File/id:*/org_id:*/parent_id:*" in TreeFileEvents.topics(b)
   end
 
-  test "a topic key that is not a field of the query is a compile error" do
-    assert_raise ArgumentError,
-                 ~r/\[:nope\] are not fields of the query of Durc.Test.Files/,
-                 fn ->
-                   defmodule BadKey do
-                     use Durc.Events, crud: Durc.Test.Files, topic_keys: [:id, :nope]
-                   end
-                 end
-
-    # the query module of CustomFiles has no id field, and [:id] is the default
-    assert CustomFiles.get_query_spec() == [:org_id]
-
-    assert_raise ArgumentError, ~r/\[:id\] are not fields/, fn ->
-      defmodule DefaultKey do
-        use Durc.Events, crud: Durc.Test.CustomFiles
-      end
-    end
-
-    assert_raise ArgumentError, ~r/list of atoms/, fn ->
-      defmodule OldKey do
-        use Durc.Events, crud: Durc.Test.Files, topic_keys: [{:parent_id, :nil_as_nil}]
-      end
-    end
-
-    assert_raise ArgumentError, fn ->
-      defmodule NoCrud do
-        use Durc.Events, crud: Durc.Test.Nope
-      end
-    end
-  end
-
-  # the entities of get(params) are the entities with topic(params) in their topics
+  # TreeFiles has nil_as_value: [:parent_id] and TreeFileEvents has the
+  # {:parent_id, :nil_as_value} topic key: a correct configuration.
+  # The entities of get(params) are the entities with topic(params) in their topics
   test "the query and the topic of the same params select the same entities",
        %{org: org, a: a, b: b} do
     {:ok, c} = Files.create(%{name: "c", org_id: org.id, parent_id: a.id})
@@ -135,7 +109,7 @@ defmodule Durc.EventsTest do
     all_params =
       for id <- [nil, a.id, c.id],
           org_id <- [nil, org.id],
-          parent_id <- [nil, a.id, b.id],
+          parent_id <- [nil, :any, a.id, b.id],
           name <- [nil, "c"] do
         %{id: id, org_id: org_id, parent_id: parent_id, name: name}
       end

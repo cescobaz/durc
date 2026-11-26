@@ -11,12 +11,29 @@ defmodule Durc.TopicsTest do
     assert Topics.topic("File", @keys, %{parent_id: nil}) == Topics.topic("File", @keys, %{})
   end
 
-  test "topic/3 maps nil to nil for a :nil_as_nil key" do
-    keys = [:id, {:parent_id, :nil_as_nil}]
+  test "topic/3 maps nil to nil for a :nil_as_value key" do
+    keys = [:id, {:parent_id, :nil_as_value}]
 
     assert Topics.topic("File", keys, %{parent_id: nil}) == "File/id:*/parent_id:nil"
     assert Topics.topic("File", keys, %{"id" => "f1"}) == "File/id:f1/parent_id:nil"
     assert Topics.topic("File", keys, %{parent_id: "p1"}) == "File/id:*/parent_id:p1"
+  end
+
+  test "topic/3 maps :any to * for every kind of key" do
+    keys = [:id, {:parent_id, :nil_as_value}]
+
+    assert Topics.topic("File", keys, %{parent_id: :any}) == "File/id:*/parent_id:*"
+
+    assert Topics.topic("File", keys, %{"id" => :any, "parent_id" => :any}) ==
+             "File/id:*/parent_id:*"
+
+    assert Topics.topic("File", keys, %{id: :any}) == "File/id:*/parent_id:nil"
+
+    # every entity has the :any topic
+    for parent_id <- [nil, "p1"] do
+      topics = Topics.topics("File", keys, %{id: "f1", parent_id: parent_id})
+      assert Topics.topic("File", keys, %{parent_id: :any}) in topics
+    end
   end
 
   test "topic/3 works with a struct" do
@@ -40,34 +57,48 @@ defmodule Durc.TopicsTest do
     assert Enum.all?(topics, &String.ends_with?(&1, "/parent_id:*"))
   end
 
-  test "topics/3 has no * topic for a :nil_as_nil key" do
-    keys = [:id, {:parent_id, :nil_as_nil}]
+  test "topics/3 treats nil like any value for a :nil_as_value key" do
+    keys = [:id, {:parent_id, :nil_as_value}]
 
     assert Topics.topics("File", keys, %{id: "f1", parent_id: nil}) ==
-             ["File/id:f1/parent_id:nil", "File/id:*/parent_id:nil"]
+             [
+               "File/id:f1/parent_id:nil",
+               "File/id:f1/parent_id:*",
+               "File/id:*/parent_id:nil",
+               "File/id:*/parent_id:*"
+             ]
 
-    assert Topics.topics("File", keys, %{id: "f1", parent_id: "p1"}) ==
-             ["File/id:f1/parent_id:p1", "File/id:*/parent_id:p1"]
+    # same shape as a real value
+    assert Topics.topics("File", keys, %{id: "f1", parent_id: "hello"}) ==
+             [
+               "File/id:f1/parent_id:hello",
+               "File/id:f1/parent_id:*",
+               "File/id:*/parent_id:hello",
+               "File/id:*/parent_id:*"
+             ]
+
+    assert Topics.topics("File", keys, %{id: "f1", parent_id: "hello"}) ==
+             Topics.topics("File", [:id, :parent_id], %{id: "f1", parent_id: "hello"})
   end
 
-  # topics/3 == every topic/3 of the params that match the entity
-  test "topics/3 holds exactly the topics of the params that match the entity" do
-    keys = [:id, :organization_id, {:parent_id, :nil_as_nil}]
+  test "topics/3 holds the topic of every params that match the entity, also with nil" do
+    keys = [:id, :organization_id, {:parent_id, :nil_as_value}]
 
     for parent_id <- [nil, "p1"] do
       file = %{id: "f1", organization_id: "o1", parent_id: parent_id}
+      topics = Topics.topics("File", keys, file)
 
-      matching =
-        for id <- [nil, "f1"], organization_id <- [nil, "o1"] do
-          params = %{id: id, organization_id: organization_id, parent_id: parent_id}
-          Topics.topic("File", keys, params)
-        end
+      assert length(topics) == 8
 
-      assert Enum.sort(Topics.topics("File", keys, file)) == Enum.sort(matching)
+      for id <- [nil, "f1"], organization_id <- [nil, "o1"] do
+        params = %{id: id, organization_id: organization_id, parent_id: parent_id}
+        assert Topics.topic("File", keys, params) in topics
+      end
     end
 
     topics = Topics.topics("File", keys, %{id: "f1", organization_id: "o1", parent_id: "p1"})
     refute Topics.topic("File", keys, %{organization_id: "o2", parent_id: "p1"}) in topics
+    # missing parent_id means nil for this key
     refute Topics.topic("File", keys, %{}) in topics
   end
 end

@@ -11,7 +11,7 @@ defmodule Durc.Events do
         use Durc.Events,
           crud: MyApp.Files.Crud,
           name: "File",
-          topic_keys: [:id, :organization_id, :parent_id],
+          topic_keys: [:id, :organization_id, {:parent_id, :nil_as_value}],
           event_handler: MyApp.Crud.Events
       end
 
@@ -23,8 +23,7 @@ defmodule Durc.Events do
       # MyApp.Files.Crud.update(file_or_id, %{name: "b.txt"}, actor: user)
       # MyApp.Files.handle_event(:update, old, new, actor: user)
 
-  The reads (`get_query_spec/0`, `get_query/2`, `get/2`, `count/1`) only
-  call the CRUD module.
+  The reads (`get_query/2`, `get/2`, `count/1`) only call the CRUD module.
 
   ## Options
 
@@ -33,29 +32,48 @@ defmodule Durc.Events do
       every topic: `"File/id:*"`. A string or an atom: `"File"`, `:file` or
       a module like `MyApp.Files.File` (which gives `"MyApp.Files.File/id:*"`).
       Defaults to the wrapper module.
-    * `:topic_keys` - the fields that name a topic, a list of atoms.
-      Defaults to `[:id]`. See "Topic keys".
+    * `:topic_keys` - the fields that build the topics, a list of
+      `t:Durc.Topics.key/0`. Defaults to `[:id]`. See "Topic keys".
 
   ## Topic keys
 
   The CRUD module can filter on many fields, but every topic key doubles
-  the topics of an entity. So the `:topic_keys` are a short list of the
-  fields of the query.
+  the topics of an entity. So the `:topic_keys` are a short list.
 
-  Every key must be a field of `c:Durc.Crud.get_query_spec/0`: a key that
-  is not a field of the query is a compile error, as no params can filter
-  on it. This holds for the default `[:id]` too.
+  It is your responsibility to make them match the query of the CRUD
+  module. The library does not check it.
 
-  The option of each key comes from the spec, so the topic and the query
-  of the same params select the same entities:
+    * A key must be a field the query filters on. With any other key, no
+      params can fill it: it is always `*` in the topic.
+    * A field where a missing or `nil` param means "the value is `nil`"
+      must be a `{key, :nil_as_value}` key, and the other way round:
 
-      MyApp.Files.Crud.get_query_spec()
-      # [:id, :name, :size, :organization_id, {:parent_id, :nil_as_nil}]
+          defmodule MyApp.Files.Crud do
+            use Durc.Ecto,
+              repo: MyApp.Repo,
+              schema: MyApp.Files.File,
+              nil_as_value: [:parent_id]
+          end
 
-      # topic_keys: [:id, :organization_id, :parent_id]
-      params = %{organization_id: "o1"}
-      MyApp.Files.get(params)    # the root files of o1
-      MyApp.Files.topic(params)  # "File/id:*/organization_id:o1/parent_id:nil"
+          defmodule MyApp.Files do
+            use Durc.Events,
+              crud: MyApp.Files.Crud,
+              name: "File",
+              topic_keys: [:id, :organization_id, {:parent_id, :nil_as_value}]
+          end
+
+          params = %{organization_id: "o1"}
+          MyApp.Files.get(params)    # the root files of o1
+          MyApp.Files.topic(params)  # "File/id:*/organization_id:o1/parent_id:nil"
+
+  Then the topic and the query of the same params select the same entities.
+
+  The special value `:any` asks for any value of a key, in the topic and,
+  with `Durc.Ecto`, in the query:
+
+      params = %{organization_id: "o1", parent_id: :any}
+      MyApp.Files.get(params)    # every file of o1
+      MyApp.Files.topic(params)  # "File/id:*/organization_id:o1/parent_id:*"
 
   A filter that is not a topic key (like `name`) is not in the topic: the
   topic is then wider than the query, and the listener filters the events.
@@ -141,13 +159,9 @@ defmodule Durc.Events do
       @behaviour Durc.Events
 
       @durc_events Durc.Events.__config__(__MODULE__, opts)
-      Durc.Events.__validate_topic_keys__(@durc_events)
 
       @doc false
       def __durc_events__, do: @durc_events
-
-      @impl Durc.Crud
-      def get_query_spec, do: @durc_events.crud.get_query_spec()
 
       @impl Durc.Crud
       def get_query(params, opts \\ []), do: @durc_events.crud.get_query(params, opts)
@@ -190,8 +204,7 @@ defmodule Durc.Events do
         Durc.Events.handle_event(@durc_events, action, old, new, opts)
       end
 
-      defoverridable get_query_spec: 0,
-                     get_query: 1,
+      defoverridable get_query: 1,
                      get_query: 2,
                      get: 1,
                      get: 2,
@@ -216,34 +229,6 @@ defmodule Durc.Events do
       raise ArgumentError, "use Durc.Events expects the :crud option to be a module"
 
     opts |> Map.new() |> Map.put(:module, module)
-  end
-
-  # Runs when the wrapper module is compiled.
-  @doc false
-  def __validate_topic_keys__(config) do
-    crud = Code.ensure_compiled!(config.crud)
-    keys = Map.get(config, :topic_keys) || [:id]
-
-    Enum.all?(keys, &is_atom/1) ||
-      raise ArgumentError,
-            "use Durc.Events expects :topic_keys to be a list of atoms, got: #{inspect(keys)}"
-
-    fields =
-      Enum.map(crud.get_query_spec(), fn
-        {field, _option} -> field
-        field -> field
-      end)
-
-    case keys -- fields do
-      [] ->
-        :ok
-
-      unknown ->
-        raise ArgumentError,
-              "use Durc.Events in #{inspect(config.module)}: the topic keys " <>
-                "#{inspect(unknown)} are not fields of the query of #{inspect(crud)}. " <>
-                "Set :topic_keys to some of #{inspect(crud)}.get_query_spec(): #{inspect(fields)}"
-    end
   end
 
   @doc """
@@ -314,14 +299,6 @@ defmodule Durc.Events do
   defp name(%{name: name}) when name != nil, do: name
   defp name(config), do: config.module
 
-  # The topic keys that are fields of the query, each with the option of
-  # its field. The keys are checked at compile time.
-  defp topic_keys(config) do
-    keys = Map.get(config, :topic_keys) || [:id]
-
-    Enum.filter(config.crud.get_query_spec(), fn
-      {field, _option} -> field in keys
-      field -> field in keys
-    end)
-  end
+  defp topic_keys(%{topic_keys: keys}) when keys != nil, do: keys
+  defp topic_keys(_config), do: [:id]
 end
