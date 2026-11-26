@@ -98,23 +98,32 @@ defmodule Durc.Events do
   ## Transactions
 
   Inside a transaction, use the CRUD module and send the events after
-  the commit, with `notify/4`:
+  the commit, with the `notify/3` of the wrapper:
 
-      transaction =
-        MyApp.Repo.transaction(fn ->
-          with {:ok, new, old} <- MyApp.Files.Crud.update(id, attrs),
-               :ok <- something_else(new) do
-            {:ok, new, old}
-          else
-            {:error, reason} -> MyApp.Repo.rollback(reason)
-          end
-        end)
+      MyApp.Repo.transaction(fn ->
+        with {:ok, new, old} <- MyApp.Files.Crud.update(id, attrs),
+             :ok <- something_else(new) do
+          {:ok, new, old}
+        else
+          {:error, reason} -> MyApp.Repo.rollback(reason)
+        end
+      end)
+      |> MyApp.Files.notify(:update, actor: user)
+      # {:ok, new, old} and the event when committed
+      # {:error, reason} and no event when rolled back
 
-      # Repo.transaction wraps the result of the function:
-      # {:ok, {:ok, new, old}} when committed, {:error, reason} when rolled back
-      with {:ok, updated} <- transaction do
-        Durc.Events.notify(updated, MyApp.Files, :update)
-      end
+  ## Notify
+
+  `notify(result, action, opts \\ [])` takes the result of an operation of
+  the CRUD module, calls `handle_event/4` when it is a success, and returns
+  the result:
+
+      MyApp.Files.Crud.create(attrs) |> MyApp.Files.notify(:create)
+      MyApp.Files.Crud.update(id, attrs) |> MyApp.Files.notify(:update, actor: user)
+      MyApp.Files.Crud.delete(id) |> MyApp.Files.notify(:delete)
+
+  `opts` are the options of the event, passed as they are to
+  `handle_event/4`. See `notify/4` for the results it takes.
   """
 
   @typedoc "The name of an event topic, e.g. `\"File/id:*/organization_id:o1\"`."
@@ -201,7 +210,7 @@ defmodule Durc.Events do
 
         attrs
         |> @durc_events.crud.create(opts)
-        |> Durc.Events.notify(__MODULE__, :create, event)
+        |> notify(:create, event)
       end
 
       @impl Durc.Crud
@@ -210,7 +219,7 @@ defmodule Durc.Events do
 
         entity_or_id
         |> @durc_events.crud.update(attrs, opts)
-        |> Durc.Events.notify(__MODULE__, :update, event)
+        |> notify(:update, event)
       end
 
       @impl Durc.Crud
@@ -219,7 +228,15 @@ defmodule Durc.Events do
 
         entity_or_id
         |> @durc_events.crud.delete(opts)
-        |> Durc.Events.notify(__MODULE__, :delete, event)
+        |> notify(:delete, event)
+      end
+
+      @doc """
+      Calls `handle_event/4` when `result` is the successful result of the
+      `action`, then returns `result`. See `Durc.Events.notify/4`.
+      """
+      def notify(result, action, opts \\ []) do
+        Durc.Events.notify(result, __MODULE__, action, opts)
       end
 
       @impl Durc.Events
@@ -246,7 +263,9 @@ defmodule Durc.Events do
                      delete: 2,
                      topic: 1,
                      topics: 1,
-                     handle_event: 4
+                     handle_event: 4,
+                     notify: 2,
+                     notify: 3
     end
   end
 
@@ -272,6 +291,17 @@ defmodule Durc.Events do
 
   Any other result, like `{:error, reason}`, is returned untouched.
 
+  It also takes the result of a transaction whose function returns one of
+  these results. `Repo.transaction/1` wraps it in `{:ok, result}`: the
+  wrapper is removed, so the returned value is the result itself.
+
+      Repo.transaction(fn -> MyApp.Files.Crud.update(id, attrs) end)
+      |> Durc.Events.notify(MyApp.Files, :update)
+      # {:ok, new, old}, not {:ok, {:ok, new, old}}
+
+  A `use Durc.Events` module has the shorter `notify/3`:
+  `MyApp.Files.notify(result, :update)`.
+
   `opts` are the options of the event, passed as they are to
   `c:handle_event/4` (here they are not under the `:event` key).
 
@@ -280,6 +310,20 @@ defmodule Durc.Events do
   """
   @spec notify(result, module(), action(), Durc.Crud.opts()) :: result when result: term()
   def notify(result, events, action, opts \\ [])
+
+  # the result of a transaction: {:ok, result}
+  def notify({:ok, {:ok, _} = result}, events, action, opts) when action != :update do
+    notify(result, events, action, opts)
+  end
+
+  def notify({:ok, {:ok, _, _} = result}, events, :update, opts) do
+    notify(result, events, :update, opts)
+  end
+
+  def notify({:ok, {:error, _} = result}, _events, action, _opts)
+      when action in [:create, :update, :delete] do
+    result
+  end
 
   def notify({:ok, new} = result, events, :create, opts) do
     events.handle_event(:create, nil, new, opts)

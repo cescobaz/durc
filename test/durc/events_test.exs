@@ -211,6 +211,50 @@ defmodule Durc.EventsTest do
     assert_received {:event, FileEvents, :update, ^a, ^x, [actor: 1]}
   end
 
+  test "notify/3 of the wrapper sends the event of a CRUD result", %{a: a} do
+    assert {:ok, d} = CustomFiles.create(%{name: "d"}) |> FileEvents.notify(:create)
+    assert_received {:event, FileEvents, :create, nil, ^d, []}
+
+    assert {:ok, x, ^a} =
+             CustomFiles.update(a, %{name: "x"}) |> FileEvents.notify(:update, actor: 1)
+
+    assert_received {:event, FileEvents, :update, ^a, ^x, [actor: 1]}
+
+    assert {:ok, deleted} = CustomFiles.delete(a) |> FileEvents.notify(:delete)
+    assert_received {:event, FileEvents, :delete, ^deleted, nil, []}
+
+    assert {:error, :not_found} = CustomFiles.update(-1, %{}) |> FileEvents.notify(:update)
+    refute_received {:event, _, _, _, _, _}
+  end
+
+  test "notify/3 takes the result of a transaction and removes its wrapper", %{a: a} do
+    assert {:ok, d} =
+             Repo.transaction(fn -> CustomFiles.create(%{name: "d"}) end)
+             |> FileEvents.notify(:create)
+
+    assert_received {:event, FileEvents, :create, nil, ^d, []}
+
+    assert {:ok, x, ^a} =
+             Repo.transaction(fn -> CustomFiles.update(a.id, %{name: "x"}) end)
+             |> FileEvents.notify(:update)
+
+    assert_received {:event, FileEvents, :update, ^a, ^x, []}
+
+    assert {:ok, deleted} =
+             Repo.transaction(fn -> CustomFiles.delete(d) end) |> FileEvents.notify(:delete)
+
+    assert_received {:event, FileEvents, :delete, ^deleted, nil, []}
+
+    # rolled back, or an error returned by the function: no event
+    rolled_back = Repo.transaction(fn -> Repo.rollback(:oops) end)
+    assert {:error, :oops} = FileEvents.notify(rolled_back, :update)
+
+    returned = Repo.transaction(fn -> CustomFiles.update(-1, %{}) end)
+    assert {:error, :not_found} = FileEvents.notify(returned, :update)
+
+    refute_received {:event, _, _, _, _, _}
+  end
+
   test "notify/4 returns the errors untouched" do
     for action <- [:create, :update, :delete] do
       assert {:error, :nope} = Durc.Events.notify({:error, :nope}, FileEvents, action)

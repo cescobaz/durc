@@ -188,6 +188,18 @@ defmodule Durc.EctoTest do
       assert {:ok, [%File{name: "x"}]} = Files.get(%{id: a.id})
     end
 
+    test "an error inside a transaction of the caller does not roll it back", %{a: a} do
+      assert {:ok, {:ok, %File{name: "x"}, _}} =
+               Repo.transaction(fn ->
+                 assert {:error, :not_found} = Files.update(-1, %{name: "z"})
+                 assert {:error, %Ecto.Changeset{}} = Files.update(a.id, %{name: nil})
+                 assert {:error, :not_found} = Files.delete(-1)
+                 Files.update(a.id, %{name: "x"})
+               end)
+
+      assert {:ok, [%File{name: "x"}]} = Files.get(%{id: a.id})
+    end
+
     # SQLite has no row lock: the error proves the lock is in the query
     test "the :lock option locks the row read by id", %{a: a} do
       assert_raise ArgumentError, ~r/lock/i, fn -> LockedFiles.update(a.id, %{name: "x"}) end

@@ -45,6 +45,9 @@ if Code.ensure_loaded?(Ecto) do
     other fields, changes and preloads are ignored. When the row is gone,
     it returns `{:error, :not_found}`.
 
+    Inside a transaction of the caller, they run in that transaction and an
+    error does not roll it back: the caller decides.
+
     Given an id, `delete/2` does the same. Given an entity, it deletes it
     without reading it.
 
@@ -438,18 +441,25 @@ if Code.ensure_loaded?(Ecto) do
 
     # Runs `fun` in a transaction and returns its result. An error result
     # rolls the transaction back.
+    #
+    # Inside a transaction of the caller, `fun` just runs in it: a nested
+    # rollback would mark the whole transaction of the caller as failed,
+    # and what to do with an error is up to the caller.
     defp transaction(config, fun) do
-      result =
-        config.repo.transaction(fn ->
+      if config.repo.in_transaction?() do
+        fun.()
+      else
+        fn ->
           case fun.() do
             {:error, reason} -> config.repo.rollback(reason)
             result -> result
           end
-        end)
-
-      case result do
-        {:ok, result} -> result
-        {:error, reason} -> {:error, reason}
+        end
+        |> config.repo.transaction()
+        |> case do
+          {:ok, result} -> result
+          {:error, reason} -> {:error, reason}
+        end
       end
     end
 
