@@ -5,6 +5,9 @@ defmodule DurcTest do
     @behaviour Durc.Crud
 
     @impl true
+    def get_query_spec, do: [:id, :org, :name]
+
+    @impl true
     def get_query(params, _opts \\ [])
 
     def get_query(params, _opts) when is_map(params) do
@@ -26,42 +29,38 @@ defmodule DurcTest do
     end
 
     @impl true
-    def create(%{id: id} = attrs) do
+    def create(attrs, opts \\ [])
+
+    def create(%{id: id} = attrs, _opts) do
       Process.put({__MODULE__, id}, attrs)
       {:ok, attrs}
     end
 
-    def create(_attrs), do: {:error, :invalid_data}
+    def create(_attrs, _opts), do: {:error, :invalid_data}
 
     @impl true
-    def update(%{id: id} = item, attrs) do
-      item = Map.merge(item, attrs)
-      Process.put({__MODULE__, id}, item)
-      {:ok, item}
+    def update(item_or_id, attrs, opts \\ [])
+
+    def update(%{id: id} = item, attrs, _opts) do
+      new = Map.merge(item, attrs)
+      Process.put({__MODULE__, id}, new)
+      {:ok, new, item}
     end
 
-    def update(id, attrs) do
-      with {:ok, item} <- fetch(id), do: update(item, attrs)
+    def update(id, attrs, opts) do
+      with {:ok, item} <- fetch(id), do: update(item, attrs, opts)
     end
 
     @impl true
-    def delete(%{id: id} = item) do
+    def delete(item_or_id, opts \\ [])
+
+    def delete(%{id: id} = item, _opts) do
       Process.delete({__MODULE__, id})
       {:ok, item}
     end
 
-    def delete(id) do
-      with {:ok, item} <- fetch(id), do: delete(item)
-    end
-
-    @impl true
-    def topic(params) do
-      "Item/id:#{Map.get(params, :id, "*")}/org:#{Map.get(params, :org, "*")}"
-    end
-
-    @impl true
-    def topics(%{id: id, org: org}) do
-      for id <- [id, "*"], org <- [org, "*"], do: topic(%{id: id, org: org})
+    def delete(id, opts) do
+      with {:ok, item} <- fetch(id), do: delete(item, opts)
     end
 
     defp fetch(id) do
@@ -80,26 +79,13 @@ defmodule DurcTest do
     assert Enum.sort(Durc.Crud.behaviour_info(:callbacks)) ==
              [
                count: 1,
-               create: 1,
-               delete: 1,
+               create: 2,
+               delete: 2,
                get: 2,
                get_query: 2,
-               topic: 1,
-               topics: 1,
-               update: 2
+               get_query_spec: 0,
+               update: 3
              ]
-  end
-
-  test "topics of an entity hold the topic of every matching params" do
-    item = %{id: 1, org: "x", name: "a"}
-    topics = MemoryCrud.topics(item)
-
-    assert length(topics) == 4
-    assert MemoryCrud.topic(%{}) in topics
-    assert MemoryCrud.topic(%{id: 1}) in topics
-    assert MemoryCrud.topic(%{org: "x"}) in topics
-    assert MemoryCrud.topic(%{id: 1, org: "x"}) in topics
-    refute MemoryCrud.topic(%{org: "y"}) in topics
   end
 
   test "a module can implement it" do
@@ -118,8 +104,8 @@ defmodule DurcTest do
     assert {:error, :invalid_params} = MemoryCrud.get(nil)
     assert {:ok, 3} = MemoryCrud.count(%{})
 
-    assert {:ok, %{id: 1, name: "z"}} = MemoryCrud.update(1, %{name: "z"})
-    assert {:ok, %{id: 2, name: "y"}} = MemoryCrud.update(b, %{name: "y"})
+    assert {:ok, %{id: 1, name: "z"}, ^a} = MemoryCrud.update(1, %{name: "z"})
+    assert {:ok, %{id: 2, name: "y"}, ^b} = MemoryCrud.update(b, %{name: "y"})
     assert {:error, :not_found} = MemoryCrud.update(9, %{})
 
     assert {:ok, %{id: 1}} = MemoryCrud.delete(1)

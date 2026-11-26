@@ -3,7 +3,7 @@ defmodule Durc.EctoTest do
 
   import Ecto.Query
 
-  alias Durc.Test.{CustomFiles, File, Files, Org, Repo}
+  alias Durc.Test.{CustomFiles, File, Files, LockedFiles, Org, Repo, TreeFiles}
 
   setup do
     Repo.delete_all(File)
@@ -88,12 +88,46 @@ defmodule Durc.EctoTest do
     end
 
     test "update/2 accepts the entity or its id", %{a: a} do
-      assert {:ok, %File{name: "x"} = a} = Files.update(a, %{name: "x"})
-      assert {:ok, %File{name: "y"}} = Files.update(a.id, %{name: "y"})
+      assert {:ok, %File{name: "x"} = a, _old} = Files.update(a, %{name: "x"})
+      assert {:ok, %File{name: "y"}, _old} = Files.update(a.id, %{name: "y"})
       assert {:ok, [%File{name: "y"}]} = Files.get(%{id: a.id})
       assert {:error, %Ecto.Changeset{}} = Files.update(a.id, %{name: nil})
       assert {:error, :not_found} = Files.update(-1, %{name: "z"})
       assert {:error, :not_found} = Files.update(nil, %{name: "z"})
+    end
+
+    test "update/2 returns the entity after and before", %{a: a} do
+      assert {:ok, %File{name: "x"} = x, ^a} = Files.update(a, %{name: "x"})
+      assert {:ok, %File{name: "y", size: 9}, ^x} = Files.update(a.id, %{name: "y", size: 9})
+
+      # given a stale entity, old is the given entity
+      assert {:ok, %File{name: "z"}, ^a} = Files.update(a, %{name: "z"})
+    end
+
+    test "update/2 and delete/1 by id roll back on error", %{a: a} do
+      assert {:error, %Ecto.Changeset{}} = Files.update(a.id, %{name: nil})
+      refute Repo.in_transaction?()
+      assert {:ok, [^a]} = Files.get(%{id: a.id})
+    end
+
+    test "update/2 and delete/1 by id work inside a transaction", %{a: a} do
+      assert {:ok, {:ok, %File{name: "x"}, ^a}} =
+               Repo.transaction(fn -> Files.update(a.id, %{name: "x"}) end)
+
+      assert {:error, :oops} =
+               Repo.transaction(fn ->
+                 {:ok, _} = Files.delete(a.id)
+                 Repo.rollback(:oops)
+               end)
+
+      assert {:ok, [%File{name: "x"}]} = Files.get(%{id: a.id})
+    end
+
+    # SQLite has no row lock: the error proves the lock is in the query
+    test "the :lock option locks the row read by id", %{a: a} do
+      assert_raise ArgumentError, ~r/lock/i, fn -> LockedFiles.update(a.id, %{name: "x"}) end
+      assert_raise ArgumentError, ~r/lock/i, fn -> LockedFiles.delete(a.id) end
+      assert {:ok, %File{name: "x"}, ^a} = LockedFiles.update(a, %{name: "x"})
     end
 
     test "delete/1 accepts the entity or its id", %{a: a, b: b, c: c} do
@@ -101,12 +135,6 @@ defmodule Durc.EctoTest do
       assert {:ok, %File{}} = Files.delete(b.id)
       assert {:ok, [^c]} = Files.get(%{})
       assert {:error, :not_found} = Files.delete(b.id)
-    end
-
-    test "topic/1 and topics/1 use the schema and its primary key", %{a: a} do
-      assert Files.topic(%{}) == "Durc.Test.File/id:*"
-      assert Files.topic(%{"id" => a.id}) == "Durc.Test.File/id:#{a.id}"
-      assert Files.topics(a) == ["Durc.Test.File/id:#{a.id}", "Durc.Test.File/id:*"]
     end
   end
 
@@ -137,13 +165,6 @@ defmodule Durc.EctoTest do
       assert {:error, :not_found} = CustomFiles.delete(-1)
     end
 
-    test "topic/1 and topics/1 use the name and the topic keys", %{org1: org1, a: a, b: b} do
-      assert CustomFiles.topic(%{org_id: org1.id}) == "File/id:*/org_id:#{org1.id}/parent_id:nil"
-      assert CustomFiles.topic(%{org_id: org1.id}) in CustomFiles.topics(a)
-      refute CustomFiles.topic(%{org_id: org1.id}) in CustomFiles.topics(b)
-      assert CustomFiles.topic(%{org_id: org1.id, parent_id: a.id}) in CustomFiles.topics(b)
-    end
-
     test "unknown or missing options raise" do
       assert_raise ArgumentError, fn ->
         Durc.Ecto.__config__(M, repo: Repo, schema: File, x: 1)
@@ -153,7 +174,48 @@ defmodule Durc.EctoTest do
     end
   end
 
+  describe "query spec" do
+    test "get_query_spec/0 returns the fields of the query" do
+      assert Files.get_query_spec() == [:id, :name, :size, :parent_id, :deleted_at, :org_id]
+
+      assert TreeFiles.get_query_spec() ==
+               [:id, :name, :size, {:parent_id, :nil_as_nil}, :deleted_at, :org_id]
+
+      # the fields of the query module
+      assert CustomFiles.get_query_spec() == [:org_id]
+    end
+
+    test "every field is a filter", %{a: a, b: b, c: c} do
+      assert {:ok, [^c]} = TreeFiles.get(%{size: 2})
+      assert {:ok, [^a]} = TreeFiles.get(%{name: "a"})
+      assert {:ok, [^b]} = TreeFiles.get(%{name: "b", parent_id: a.id})
+    end
+
+    test "a :nil_as_nil field filters nil when missing or nil", %{org1: org1, a: a, b: b, c: c} do
+      assert {:ok, [^a, ^c]} = TreeFiles.get(%{})
+      assert {:ok, [^a, ^c]} = TreeFiles.get(%{"parent_id" => nil})
+      assert {:ok, [^a]} = TreeFiles.get(%{org_id: org1.id})
+      assert {:ok, [^b]} = TreeFiles.get(%{org_id: org1.id, parent_id: a.id})
+      assert {:ok, []} = TreeFiles.get(%{id: b.id})
+      assert {:ok, 2} = TreeFiles.count(%{})
+      assert {:ok, 1} = TreeFiles.count(%{parent_id: a.id})
+    end
+
+    test "update and delete by id are not affected", %{b: b} do
+      assert {:ok, %File{name: "x"}, ^b} = TreeFiles.update(b.id, %{name: "x"})
+      assert {:ok, %File{}} = TreeFiles.delete(b.id)
+    end
+  end
+
   describe "helpers" do
+    test "filter/3 adds IS NULL for a :nil_as_nil field", %{a: a, b: b, c: c} do
+      keys = [:id, {:parent_id, :nil_as_nil}]
+
+      assert Repo.all(File |> Durc.Ecto.filter(%{}, keys) |> order_by(:id)) == [a, c]
+      assert Repo.all(Durc.Ecto.filter(File, %{parent_id: a.id}, keys)) == [b]
+      assert Repo.all(File |> Durc.Ecto.filter(%{}) |> order_by(:id)) == [a, b, c]
+    end
+
     test "filter/2 and paginate/2 build a query", %{org1: org1, b: b} do
       params = %{org_id: org1.id, parent_id: nil, offset: 1, limit: 5}
 

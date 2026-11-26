@@ -49,6 +49,15 @@ defmodule Durc.Test.FileQuery do
   end
 end
 
+defmodule Durc.Test.Events do
+  @behaviour Durc.EventHandler
+
+  @impl true
+  def handle_event(events, action, old, new, opts) do
+    send(self(), {:event, events, action, old, new, opts})
+  end
+end
+
 defmodule Durc.Test.Files do
   use Durc.Ecto, repo: Durc.Test.Repo, schema: Durc.Test.File
 end
@@ -58,9 +67,7 @@ defmodule Durc.Test.CustomFiles do
     repo: Durc.Test.Repo,
     schema: Durc.Test.File,
     query: Durc.Test.FileQuery,
-    order_by: [desc: :name],
-    name: "File",
-    topic_keys: [:id, :org_id, {:parent_id, :nil_as_nil}]
+    order_by: [desc: :name]
 
   import Ecto.Query
 
@@ -72,11 +79,41 @@ defmodule Durc.Test.CustomFiles do
   end
 
   @impl true
-  def delete(%Durc.Test.File{} = file) do
+  def delete(%Durc.Test.File{} = file, _opts) do
     file
     |> Ecto.Changeset.change(deleted_at: ~U[2026-01-01 00:00:00Z])
     |> Durc.Test.Repo.update()
   end
 
-  def delete(id), do: super(id)
+  def delete(id, opts), do: super(id, opts)
+end
+
+defmodule Durc.Test.LockedFiles do
+  use Durc.Ecto, repo: Durc.Test.Repo, schema: Durc.Test.File, lock: true
+end
+
+defmodule Durc.Test.FileEvents do
+  use Durc.Events,
+    crud: Durc.Test.CustomFiles,
+    name: "File",
+    topic_keys: [:org_id],
+    event_handler: Durc.Test.Events
+end
+
+defmodule Durc.Test.SilentFileEvents do
+  use Durc.Events, crud: Durc.Test.Files
+end
+
+defmodule Durc.Test.TreeFiles do
+  use Durc.Ecto,
+    repo: Durc.Test.Repo,
+    schema: Durc.Test.File,
+    nil_as_nil: [:parent_id]
+end
+
+defmodule Durc.Test.TreeFileEvents do
+  use Durc.Events,
+    crud: Durc.Test.TreeFiles,
+    name: "File",
+    topic_keys: [:id, :org_id, :parent_id]
 end

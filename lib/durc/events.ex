@@ -1,0 +1,327 @@
+defmodule Durc.Events do
+  @moduledoc """
+  The events of a resource: the behaviour and a wrapper of a CRUD module.
+
+  A `Durc.Crud` module is pure: it changes the data and nothing else.
+  The events live here, on top of it.
+
+  ## The wrapper
+
+      defmodule MyApp.Files do
+        use Durc.Events,
+          crud: MyApp.Files.Crud,
+          name: "File",
+          topic_keys: [:id, :organization_id, :parent_id],
+          event_handler: MyApp.Crud.Events
+      end
+
+  `MyApp.Files` has the same API as `MyApp.Files.Crud` (it implements
+  `Durc.Crud` too). Its `create/2`, `update/3` and `delete/2` call the
+  CRUD module, then `handle_event/4` when the operation succeeds:
+
+      MyApp.Files.update(file_or_id, %{name: "b.txt"}, actor: user)
+      # MyApp.Files.Crud.update(file_or_id, %{name: "b.txt"}, actor: user)
+      # MyApp.Files.handle_event(:update, old, new, actor: user)
+
+  The reads (`get_query_spec/0`, `get_query/2`, `get/2`, `count/1`) only
+  call the CRUD module.
+
+  ## Options
+
+    * `:crud` - the `Durc.Crud` module. Required.
+    * `:name` - the name of the resource in the topics, the first part of
+      every topic: `"File/id:*"`. A string or an atom: `"File"`, `:file` or
+      a module like `MyApp.Files.File` (which gives `"MyApp.Files.File/id:*"`).
+      Defaults to the wrapper module.
+    * `:topic_keys` - the fields that name a topic, a list of atoms.
+      Defaults to `[:id]`. See "Topic keys".
+
+  ## Topic keys
+
+  The CRUD module can filter on many fields, but every topic key doubles
+  the topics of an entity. So the `:topic_keys` are a short list of the
+  fields of the query.
+
+  Every key must be a field of `c:Durc.Crud.get_query_spec/0`: a key that
+  is not a field of the query is a compile error, as no params can filter
+  on it. This holds for the default `[:id]` too.
+
+  The option of each key comes from the spec, so the topic and the query
+  of the same params select the same entities:
+
+      MyApp.Files.Crud.get_query_spec()
+      # [:id, :name, :size, :organization_id, {:parent_id, :nil_as_nil}]
+
+      # topic_keys: [:id, :organization_id, :parent_id]
+      params = %{organization_id: "o1"}
+      MyApp.Files.get(params)    # the root files of o1
+      MyApp.Files.topic(params)  # "File/id:*/organization_id:o1/parent_id:nil"
+
+  A filter that is not a topic key (like `name`) is not in the topic: the
+  topic is then wider than the query, and the listener filters the events.
+
+  Every function can be overridden.
+
+  ## Transactions
+
+  Inside a transaction, use the CRUD module and send the events after
+  the commit, with `notify/4`:
+
+      transaction =
+        MyApp.Repo.transaction(fn ->
+          with {:ok, new, old} <- MyApp.Files.Crud.update(id, attrs),
+               :ok <- something_else(new) do
+            {:ok, new, old}
+          else
+            {:error, reason} -> MyApp.Repo.rollback(reason)
+          end
+        end)
+
+      # Repo.transaction wraps the result of the function:
+      # {:ok, {:ok, new, old}} when committed, {:error, reason} when rolled back
+      with {:ok, updated} <- transaction do
+        Durc.Events.notify(updated, MyApp.Files, :update)
+      end
+  """
+
+  @typedoc "The name of an event topic, e.g. `\"File/id:*/organization_id:o1\"`."
+  @type topic :: String.t()
+
+  @typedoc "The operation of an event."
+  @type action :: :create | :update | :delete
+
+  @typedoc "The options of `use Durc.Events`, as a map, with the wrapper module."
+  @type config :: %{
+          required(:module) => module(),
+          required(:crud) => module(),
+          optional(atom()) => term()
+        }
+
+  @doc """
+  Returns the topic to subscribe to for the entities that match `params`.
+
+  A listener of `topic(params)` receives the events of every entity
+  that `c:Durc.Crud.get/2` returns for the same `params`.
+  """
+  @callback topic(Durc.Crud.params()) :: topic()
+
+  @doc """
+  Returns every topic an event of `entity` is published to.
+
+  It holds `topic(params)` for every `params` that match the entity.
+  """
+  @callback topics(Durc.Crud.entity()) :: [topic()]
+
+  @doc """
+  Handles the event of a successful create, update or delete.
+
+  | action    | old               | new                |
+  | --------- | ----------------- | ------------------ |
+  | `:create` | `nil`             | the created entity |
+  | `:update` | the entity before | the entity after   |
+  | `:delete` | the entity before | `nil`              |
+
+  `opts` are the options given to the operation. The returned value is ignored.
+
+  It can publish the event, e.g. to a `Phoenix.PubSub`, on the `c:topics/1`
+  of `old` and of `new`.
+  """
+  @callback handle_event(
+              action(),
+              old :: Durc.Crud.entity() | nil,
+              new :: Durc.Crud.entity() | nil,
+              Durc.Crud.opts()
+            ) :: any()
+
+  @options [:crud, :name, :topic_keys, :event_handler]
+
+  defmacro __using__(opts) do
+    quote bind_quoted: [opts: opts] do
+      @behaviour Durc.Crud
+      @behaviour Durc.Events
+
+      @durc_events Durc.Events.__config__(__MODULE__, opts)
+      Durc.Events.__validate_topic_keys__(@durc_events)
+
+      @doc false
+      def __durc_events__, do: @durc_events
+
+      @impl Durc.Crud
+      def get_query_spec, do: @durc_events.crud.get_query_spec()
+
+      @impl Durc.Crud
+      def get_query(params, opts \\ []), do: @durc_events.crud.get_query(params, opts)
+
+      @impl Durc.Crud
+      def get(params, opts \\ []), do: @durc_events.crud.get(params, opts)
+
+      @impl Durc.Crud
+      def count(params), do: @durc_events.crud.count(params)
+
+      @impl Durc.Crud
+      def create(attrs, opts \\ []) do
+        attrs
+        |> @durc_events.crud.create(opts)
+        |> Durc.Events.notify(__MODULE__, :create, opts)
+      end
+
+      @impl Durc.Crud
+      def update(entity_or_id, attrs, opts \\ []) do
+        entity_or_id
+        |> @durc_events.crud.update(attrs, opts)
+        |> Durc.Events.notify(__MODULE__, :update, opts)
+      end
+
+      @impl Durc.Crud
+      def delete(entity_or_id, opts \\ []) do
+        entity_or_id
+        |> @durc_events.crud.delete(opts)
+        |> Durc.Events.notify(__MODULE__, :delete, opts)
+      end
+
+      @impl Durc.Events
+      def topic(params), do: Durc.Events.topic(@durc_events, params)
+
+      @impl Durc.Events
+      def topics(entity), do: Durc.Events.topics(@durc_events, entity)
+
+      @impl Durc.Events
+      def handle_event(action, old, new, opts) do
+        Durc.Events.handle_event(@durc_events, action, old, new, opts)
+      end
+
+      defoverridable get_query_spec: 0,
+                     get_query: 1,
+                     get_query: 2,
+                     get: 1,
+                     get: 2,
+                     count: 1,
+                     create: 1,
+                     create: 2,
+                     update: 2,
+                     update: 3,
+                     delete: 1,
+                     delete: 2,
+                     topic: 1,
+                     topics: 1,
+                     handle_event: 4
+    end
+  end
+
+  @doc false
+  def __config__(module, opts) do
+    opts = Keyword.validate!(opts, @options)
+
+    (is_atom(opts[:crud]) and opts[:crud] != nil) ||
+      raise ArgumentError, "use Durc.Events expects the :crud option to be a module"
+
+    opts |> Map.new() |> Map.put(:module, module)
+  end
+
+  # Runs when the wrapper module is compiled.
+  @doc false
+  def __validate_topic_keys__(config) do
+    crud = Code.ensure_compiled!(config.crud)
+    keys = Map.get(config, :topic_keys) || [:id]
+
+    Enum.all?(keys, &is_atom/1) ||
+      raise ArgumentError,
+            "use Durc.Events expects :topic_keys to be a list of atoms, got: #{inspect(keys)}"
+
+    fields =
+      Enum.map(crud.get_query_spec(), fn
+        {field, _option} -> field
+        field -> field
+      end)
+
+    case keys -- fields do
+      [] ->
+        :ok
+
+      unknown ->
+        raise ArgumentError,
+              "use Durc.Events in #{inspect(config.module)}: the topic keys " <>
+                "#{inspect(unknown)} are not fields of the query of #{inspect(crud)}. " <>
+                "Set :topic_keys to some of #{inspect(crud)}.get_query_spec(): #{inspect(fields)}"
+    end
+  end
+
+  @doc """
+  Calls `c:handle_event/4` of the `events` module when `result` is the
+  successful result of the `action`, then returns `result`.
+
+  The expected results are the ones of `Durc.Crud`:
+
+    * `:create` - `{:ok, new}`
+    * `:update` - `{:ok, new, old}`
+    * `:delete` - `{:ok, old}`
+
+  Any other result, like `{:error, reason}`, is returned untouched.
+
+      MyApp.Files.Crud.update(id, attrs)
+      |> Durc.Events.notify(MyApp.Files, :update, actor: user)
+  """
+  @spec notify(result, module(), action(), Durc.Crud.opts()) :: result when result: term()
+  def notify(result, events, action, opts \\ [])
+
+  def notify({:ok, new} = result, events, :create, opts) do
+    events.handle_event(:create, nil, new, opts)
+    result
+  end
+
+  def notify({:ok, new, old} = result, events, :update, opts) do
+    events.handle_event(:update, old, new, opts)
+    result
+  end
+
+  def notify({:ok, old} = result, events, :delete, opts) do
+    events.handle_event(:delete, old, nil, opts)
+    result
+  end
+
+  def notify(result, _events, action, _opts) when action in [:create, :update, :delete] do
+    result
+  end
+
+  @doc """
+  Default `c:topic/1`, built by `Durc.Topics.topic/3`.
+  """
+  @spec topic(config(), Durc.Crud.params()) :: topic()
+  def topic(config, params) do
+    Durc.Topics.topic(name(config), topic_keys(config), params)
+  end
+
+  @doc """
+  Default `c:topics/1`, built by `Durc.Topics.topics/3`.
+  """
+  @spec topics(config(), Durc.Crud.entity()) :: [topic()]
+  def topics(config, entity) do
+    Durc.Topics.topics(name(config), topic_keys(config), entity)
+  end
+
+  @doc """
+  Default `c:handle_event/4`: calls the `:event_handler`, if any, with the
+  wrapper module as first argument.
+  """
+  @spec handle_event(config(), action(), term(), term(), Durc.Crud.opts()) :: any()
+  def handle_event(%{event_handler: handler} = config, action, old, new, opts)
+      when handler != nil do
+    handler.handle_event(config.module, action, old, new, opts)
+  end
+
+  def handle_event(_config, _action, _old, _new, _opts), do: :ok
+
+  defp name(%{name: name}) when name != nil, do: name
+  defp name(config), do: config.module
+
+  # The topic keys that are fields of the query, each with the option of
+  # its field. The keys are checked at compile time.
+  defp topic_keys(config) do
+    keys = Map.get(config, :topic_keys) || [:id]
+
+    Enum.filter(config.crud.get_query_spec(), fn
+      {field, _option} -> field in keys
+      field -> field in keys
+    end)
+  end
+end

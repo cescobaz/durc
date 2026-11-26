@@ -6,8 +6,7 @@ if Code.ensure_loaded?(Ecto) do
         defmodule MyApp.Files.Crud do
           use Durc.Ecto,
             repo: MyApp.Repo,
-            schema: MyApp.Files.File,
-            topic_keys: [:id, :organization_id, {:parent_id, :nil_as_nil}]
+            schema: MyApp.Files.File
         end
 
         MyApp.Files.Crud.create(%{name: "a.txt", organization_id: "o1"})
@@ -18,26 +17,40 @@ if Code.ensure_loaded?(Ecto) do
 
     It needs the optional `:ecto` dependency.
 
+    It has no side effects. For the events, see `Durc.Events`.
+
     ## Options
 
       * `:repo` - the Ecto repo. Required.
       * `:schema` - the Ecto schema. Required. It must have a `changeset/2`
-        function, used by `create/1` and `update/2`.
+        function, used by `create/2` and `update/3`.
       * `:query` - the module that validates the params. See "Params".
       * `:order_by` - the order of `get/2`, as in `Ecto.Query.order_by/3`.
         Defaults to the primary key, ascending.
-      * `:name` - the name of the resource in the topics. Defaults to the schema.
-      * `:topic_keys` - the keys of the topics, see `Durc.Topics`.
-        Defaults to the primary key.
+      * `:nil_as_nil` - the fields where a missing or `nil` param means
+        "the value is `nil`". See "Nil as nil". Defaults to `[]`.
+      * `:lock` - whether `update/3` and `delete/2` lock the row (`FOR UPDATE`)
+        when they read it by id. Defaults to `true` on PostgreSQL and MySQL,
+        `false` on the other databases.
+
+    ## Update and delete by id
+
+    Given an id, `update/3` and `delete/2` read the entity and write it in
+    one transaction, with the row locked (see the `:lock` option). So the
+    `old` of `{:ok, new, old}` is the entity the update was applied to, and
+    two updates at the same time do not overwrite each other.
+
+    Given an entity, there is no read: `old` is the given entity.
 
     ## Returned values
 
       * `get/2` returns `{:ok, entities}`, `count/1` returns `{:ok, integer}`.
         Invalid params return the error of the query module (by default
         `{:error, %Ecto.Changeset{}}`).
-      * `create/1`, `update/2` and `delete/1` return `{:ok, entity}` or
+      * `create/2` and `delete/2` return `{:ok, entity}`, `update/3` returns
+        `{:ok, new, old}`. On invalid data they return
         `{:error, %Ecto.Changeset{}}`.
-      * `update/2` and `delete/1` return `{:error, :not_found}` when the id
+      * `update/3` and `delete/2` return `{:error, :not_found}` when the id
         does not exist.
 
     ## Params
@@ -79,6 +92,35 @@ if Code.ensure_loaded?(Ecto) do
     makes a filter mandatory. Without an `order_by` field, the order can not
     be changed by the params.
 
+    ## Nil as nil
+
+    By default a missing or `nil` param is not a filter. For the fields of
+    the `:nil_as_nil` option it is: the query selects the rows where the
+    column is `NULL`.
+
+        use Durc.Ecto,
+          repo: MyApp.Repo,
+          schema: MyApp.Files.File,
+          nil_as_nil: [:parent_id]
+
+        get(%{organization_id: "o1"})                    # parent_id IS NULL: the root files
+        get(%{organization_id: "o1", parent_id: "p1"})   # parent_id = "p1"
+
+    There is then no way to get the files of every parent. `update/3` and
+    `delete/2` by id are not affected.
+
+    ## Query spec
+
+    `get_query_spec/0` returns the fields of the query, see
+    `c:Durc.Crud.get_query_spec/0`:
+
+        MyApp.Files.Crud.get_query_spec()
+        # [:id, :name, :organization_id, {:parent_id, :nil_as_nil}]
+
+    The fields are the ones of the `:query` module when it is an Ecto
+    schema, or the ones of the `:schema`. The `:nil_as_nil` fields are
+    always part of it.
+
     ## Options of `get/2` and `get_query/2`
 
       * `:preload` - the associations to preload.
@@ -102,11 +144,13 @@ if Code.ensure_loaded?(Ecto) do
 
           # soft delete
           @impl true
-          def delete(%MyApp.Files.File{} = file) do
+          def delete(%MyApp.Files.File{} = file, _opts) do
             file
             |> Ecto.Changeset.change(deleted_at: DateTime.utc_now(:second))
             |> MyApp.Repo.update()
           end
+
+          def delete(id, opts), do: super(id, opts)
         end
 
     `filter/2` and `paginate/2` help to write a `get_query/2` from scratch.
@@ -114,7 +158,8 @@ if Code.ensure_loaded?(Ecto) do
 
     import Ecto.Query
 
-    @options [:repo, :schema, :query, :order_by, :name, :topic_keys]
+    @options [:repo, :schema, :query, :order_by, :nil_as_nil, :lock]
+    @lock_adapters [Ecto.Adapters.Postgres, Ecto.Adapters.MyXQL]
     @pagination [:offset, :limit]
     @reserved [:order_by | @pagination]
 
@@ -145,19 +190,20 @@ if Code.ensure_loaded?(Ecto) do
         def count(params), do: Durc.Ecto.count(@durc_config, params)
 
         @impl Durc.Crud
-        def create(attrs), do: Durc.Ecto.create(@durc_config, attrs)
+        def create(attrs, opts \\ []), do: Durc.Ecto.create(@durc_config, attrs, opts)
 
         @impl Durc.Crud
-        def update(entity_or_id, attrs), do: Durc.Ecto.update(@durc_config, entity_or_id, attrs)
+        def update(entity_or_id, attrs, opts \\ []) do
+          Durc.Ecto.update(@durc_config, entity_or_id, attrs, opts)
+        end
 
         @impl Durc.Crud
-        def delete(entity_or_id), do: Durc.Ecto.delete(@durc_config, entity_or_id)
+        def delete(entity_or_id, opts \\ []) do
+          Durc.Ecto.delete(@durc_config, entity_or_id, opts)
+        end
 
         @impl Durc.Crud
-        def topic(params), do: Durc.Ecto.topic(@durc_config, params)
-
-        @impl Durc.Crud
-        def topics(entity), do: Durc.Ecto.topics(@durc_config, entity)
+        def get_query_spec, do: Durc.Ecto.get_query_spec(@durc_config)
 
         defoverridable get_query: 1,
                        get_query: 2,
@@ -165,10 +211,12 @@ if Code.ensure_loaded?(Ecto) do
                        get: 2,
                        count: 1,
                        create: 1,
+                       create: 2,
                        update: 2,
+                       update: 3,
                        delete: 1,
-                       topic: 1,
-                       topics: 1
+                       delete: 2,
+                       get_query_spec: 0
       end
     end
 
@@ -194,7 +242,7 @@ if Code.ensure_loaded?(Ecto) do
       with {:ok, validated} <- validate(config, params) do
         query =
           config.schema
-          |> filter(validated)
+          |> filter(validated, config.module.get_query_spec())
           |> order_by(^(Map.get(validated, :order_by) || order(config)))
           |> paginate(validated)
           |> preload(^Keyword.get(opts, :preload, []))
@@ -228,10 +276,10 @@ if Code.ensure_loaded?(Ecto) do
     end
 
     @doc """
-    Default `c:Durc.Crud.create/1`: inserts the changeset of the schema.
+    Default `c:Durc.Crud.create/2`: inserts the changeset of the schema.
     """
-    @spec create(config(), Durc.Crud.attrs()) :: Durc.Crud.result(struct())
-    def create(config, attrs) do
+    @spec create(config(), Durc.Crud.attrs(), Durc.Crud.opts()) :: Durc.Crud.result(struct())
+    def create(config, attrs, _opts \\ []) do
       config.schema
       |> struct()
       |> config.schema.changeset(attrs)
@@ -239,51 +287,48 @@ if Code.ensure_loaded?(Ecto) do
     end
 
     @doc """
-    Default `c:Durc.Crud.update/2`: updates the entity with the changeset
-    of the schema. An id is fetched first.
-    """
-    @spec update(config(), struct() | Durc.Crud.id(), Durc.Crud.attrs()) ::
-            Durc.Crud.result(struct())
-    def update(%{schema: schema} = config, %{__struct__: schema} = entity, attrs) do
-      entity
-      |> schema.changeset(attrs)
-      |> config.repo.update()
-    end
+    Default `c:Durc.Crud.update/3`: updates the entity with the changeset
+    of the schema and returns `{:ok, new, old}`.
 
-    def update(config, id, attrs) do
-      with {:ok, entity} <- fetch(config, id) do
-        config.module.update(entity, attrs)
+    An id is read and updated in one transaction, with the row locked.
+    """
+    @spec update(config(), struct() | Durc.Crud.id(), Durc.Crud.attrs(), Durc.Crud.opts()) ::
+            {:ok, struct(), struct()} | {:error, any()}
+    def update(config, entity_or_id, attrs, opts \\ [])
+
+    def update(%{schema: schema} = config, %{__struct__: schema} = entity, attrs, _opts) do
+      with {:ok, new} <- entity |> schema.changeset(attrs) |> config.repo.update() do
+        {:ok, new, entity}
       end
     end
 
+    def update(config, id, attrs, opts) do
+      transaction(config, fn ->
+        with {:ok, entity} <- fetch(config, id) do
+          config.module.update(entity, attrs, opts)
+        end
+      end)
+    end
+
     @doc """
-    Default `c:Durc.Crud.delete/1`: deletes the entity. An id is fetched first.
+    Default `c:Durc.Crud.delete/2`: deletes the entity.
+
+    An id is read and deleted in one transaction, with the row locked.
     """
-    @spec delete(config(), struct() | Durc.Crud.id()) :: Durc.Crud.result(struct())
-    def delete(%{schema: schema} = config, %{__struct__: schema} = entity) do
+    @spec delete(config(), struct() | Durc.Crud.id(), Durc.Crud.opts()) ::
+            Durc.Crud.result(struct())
+    def delete(config, entity_or_id, opts \\ [])
+
+    def delete(%{schema: schema} = config, %{__struct__: schema} = entity, _opts) do
       config.repo.delete(entity)
     end
 
-    def delete(config, id) do
-      with {:ok, entity} <- fetch(config, id) do
-        config.module.delete(entity)
-      end
-    end
-
-    @doc """
-    Default `c:Durc.Crud.topic/1`, built by `Durc.Topics.topic/3`.
-    """
-    @spec topic(config(), Durc.Crud.params()) :: Durc.Crud.topic()
-    def topic(config, params) do
-      Durc.Topics.topic(name(config), topic_keys(config), params)
-    end
-
-    @doc """
-    Default `c:Durc.Crud.topics/1`, built by `Durc.Topics.topics/3`.
-    """
-    @spec topics(config(), struct()) :: [Durc.Crud.topic()]
-    def topics(config, entity) do
-      Durc.Topics.topics(name(config), topic_keys(config), entity)
+    def delete(config, id, opts) do
+      transaction(config, fn ->
+        with {:ok, entity} <- fetch(config, id) do
+          config.module.delete(entity, opts)
+        end
+      end)
     end
 
     @doc """
@@ -294,16 +339,43 @@ if Code.ensure_loaded?(Ecto) do
 
         Durc.Ecto.filter(MyApp.Files.File, %{organization_id: "o1", parent_id: nil, limit: 10})
         # from f in MyApp.Files.File, where: f.organization_id == ^"o1"
+
+    `spec` is the spec of the query, see `c:Durc.Crud.get_query_spec/0`.
+    A `{field, :nil_as_nil}` field that is missing or `nil` in `filters`
+    adds an `IS NULL` filter:
+
+        Durc.Ecto.filter(MyApp.Files.File, %{organization_id: "o1"}, [{:parent_id, :nil_as_nil}])
+        # from f in MyApp.Files.File,
+        #   where: f.organization_id == ^"o1", where: is_nil(f.parent_id)
     """
-    @spec filter(Ecto.Queryable.t(), map()) :: Ecto.Query.t()
-    def filter(queryable, filters) when is_map(filters) do
-      filters
-      |> to_map()
-      |> Map.drop(@reserved)
-      |> Enum.reduce(Ecto.Queryable.to_query(queryable), fn
-        {_field, nil}, query -> query
-        {field, value}, query -> where(query, [e], field(e, ^field) == ^value)
-      end)
+    @spec filter(Ecto.Queryable.t(), map(), [Durc.Crud.field_spec()]) :: Ecto.Query.t()
+    def filter(queryable, filters, spec \\ []) when is_map(filters) do
+      filters = filters |> to_map() |> Map.drop(@reserved)
+
+      query =
+        Enum.reduce(filters, Ecto.Queryable.to_query(queryable), fn
+          {_field, nil}, query -> query
+          {field, value}, query -> where(query, [e], field(e, ^field) == ^value)
+        end)
+
+      for {field, :nil_as_nil} <- spec,
+          Map.get(filters, field) == nil,
+          reduce: query do
+        query -> where(query, [e], is_nil(field(e, ^field)))
+      end
+    end
+
+    @doc """
+    Default `c:Durc.Crud.get_query_spec/0`: the fields of the query, with
+    the `:nil_as_nil` option.
+    """
+    @spec get_query_spec(config()) :: [Durc.Crud.field_spec()]
+    def get_query_spec(config) do
+      nil_as_nil = Map.get(config, :nil_as_nil) || []
+
+      for field <- Enum.uniq(query_fields(config) ++ nil_as_nil) do
+        if field in nil_as_nil, do: {field, :nil_as_nil}, else: field
+      end
     end
 
     @doc """
@@ -324,7 +396,7 @@ if Code.ensure_loaded?(Ecto) do
 
     # No query module: the fields of the schema are the filters.
     defp validate(%{schema: schema}, params) do
-      fields = schema.__schema__(:fields) -- schema.__schema__(:embeds)
+      fields = schema_fields(schema)
 
       types =
         fields
@@ -342,23 +414,55 @@ if Code.ensure_loaded?(Ecto) do
       |> Ecto.Changeset.apply_action(:validate)
     end
 
+    # Runs `fun` in a transaction and returns its result. An error result
+    # rolls the transaction back.
+    defp transaction(config, fun) do
+      result =
+        config.repo.transaction(fn ->
+          case fun.() do
+            {:error, reason} -> config.repo.rollback(reason)
+            result -> result
+          end
+        end)
+
+      case result do
+        {:ok, result} -> result
+        {:error, reason} -> {:error, reason}
+      end
+    end
+
     defp fetch(_config, nil), do: {:error, :not_found}
 
     defp fetch(config, id) do
-      case config.repo.get(config.schema, id) do
+      queryable = if lock?(config), do: lock(config.schema, "FOR UPDATE"), else: config.schema
+
+      case config.repo.get(queryable, id) do
         nil -> {:error, :not_found}
         entity -> {:ok, entity}
       end
     end
 
+    defp lock?(%{lock: lock}) when is_boolean(lock), do: lock
+    defp lock?(config), do: config.repo.__adapter__() in @lock_adapters
+
+    # The fields of the query module when it is an Ecto schema, else the
+    # fields of the schema.
+    defp query_fields(%{query: query}) when query != nil do
+      # ensure_compiled: this also runs while other modules are compiled
+      if match?({:module, _}, Code.ensure_compiled(query)) and
+           function_exported?(query, :__schema__, 1) do
+        query.__schema__(:fields) -- @reserved
+      else
+        []
+      end
+    end
+
+    defp query_fields(config), do: schema_fields(config.schema) -- @reserved
+
+    defp schema_fields(schema), do: schema.__schema__(:fields) -- schema.__schema__(:embeds)
+
     defp order(%{order_by: order_by}) when order_by != nil, do: order_by
     defp order(config), do: Enum.map(primary_key(config), &{:asc, &1})
-
-    defp name(%{name: name}) when name != nil, do: name
-    defp name(config), do: config.schema
-
-    defp topic_keys(%{topic_keys: keys}) when keys != nil, do: keys
-    defp topic_keys(config), do: primary_key(config)
 
     defp primary_key(config), do: config.schema.__schema__(:primary_key)
 

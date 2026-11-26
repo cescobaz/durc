@@ -17,10 +17,11 @@ defmodule Durc.Topics do
 
   ## Usage
 
-  It gives the `c:Durc.Crud.topic/1` and `c:Durc.Crud.topics/1` callbacks:
+  `use Durc.Events` uses it for the default `c:Durc.Events.topic/1` and
+  `c:Durc.Events.topics/1`. By hand:
 
-      defmodule MyApp.Files.Crud do
-        @behaviour Durc.Crud
+      defmodule MyApp.Files do
+        @behaviour Durc.Events
 
         @topic_keys [:id, :organization_id, :parent_id]
 
@@ -45,7 +46,9 @@ defmodule Durc.Topics do
   "any value" (`*`). There is no topic for the `nil` value.
 
   With `{key, :nil_as_nil}`, it means "the value is `nil`". There is no
-  topic for any value (`*`).
+  topic for any value (`*`). The query of the same params must then
+  select the `nil` values too. `Durc.Events` takes this option from
+  `c:Durc.Crud.get_query_spec/0`, so the two agree.
   """
   @type key :: atom() | String.t() | {atom() | String.t(), :nil_as_nil}
 
@@ -72,7 +75,7 @@ defmodule Durc.Topics do
       iex> Durc.Topics.topic(MyApp.File, [:id], %{})
       "MyApp.File/id:*"
   """
-  @spec topic(name(), [key()], map()) :: Durc.Crud.topic()
+  @spec topic(name(), [key()], map()) :: Durc.Events.topic()
   def topic(name, keys, params)
       when (is_binary(name) or is_atom(name)) and is_list(keys) and is_map(params) do
     segments =
@@ -114,7 +117,7 @@ defmodule Durc.Topics do
       iex> Durc.Topics.topics("File", [:id, {:parent_id, :nil_as_nil}], %{id: "f1", parent_id: "p1"})
       ["File/id:f1/parent_id:p1", "File/id:*/parent_id:p1"]
   """
-  @spec topics(name(), [key()], map()) :: [Durc.Crud.topic()]
+  @spec topics(name(), [key()], map()) :: [Durc.Events.topic()]
   def topics(name, keys, entity)
       when (is_binary(name) or is_atom(name)) and is_list(keys) and is_map(entity) do
     keys
