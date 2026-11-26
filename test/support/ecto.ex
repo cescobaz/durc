@@ -65,14 +65,14 @@ defmodule Durc.Test.Events do
   end
 
   @impl true
-  def subscribe(events, topic, opts) do
-    send(self(), {:subscribe, events, topic, opts})
+  def subscribe(events, params, opts) do
+    send(self(), {:subscribe, events, params, events.topic(params), opts})
     :ok
   end
 
   @impl true
-  def unsubscribe(events, topic, opts) do
-    send(self(), {:unsubscribe, events, topic, opts})
+  def unsubscribe(events, params, opts) do
+    send(self(), {:unsubscribe, events, params, events.topic(params), opts})
     :ok
   end
 end
@@ -126,8 +126,8 @@ defmodule Durc.Test.FileEvents do
     event_handler: Durc.Test.Events
 end
 
-defmodule Durc.Test.SilentFileEvents do
-  use Durc.Events, crud: Durc.Test.Files
+defmodule Durc.Test.PlainFileEvents do
+  use Durc.Events, crud: Durc.Test.Files, event_handler: Durc.Test.Events
 end
 
 defmodule Durc.Test.TreeFiles do
@@ -141,5 +141,6 @@ defmodule Durc.Test.TreeFileEvents do
   use Durc.Events,
     crud: Durc.Test.TreeFiles,
     name: "File",
+    event_handler: Durc.Test.Events,
     topic_keys: [:id, :org_id, {:parent_id, :nil_as_value}]
 end

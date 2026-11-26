@@ -51,7 +51,8 @@ defmodule Durc.Events do
     * `:topic_keys` - the fields that build the topics, a list of
       `t:Durc.Topics.key/0`. Defaults to `[:id]`. See "Topic keys".
     * `:event_handler` - the module that handles the events, see
-      `Durc.EventHandler`. By default the events are ignored.
+      `Durc.EventHandler`. Required: without it the events go nowhere, and
+      the pure CRUD module is all that is needed.
 
   ## Subscribe
 
@@ -60,9 +61,9 @@ defmodule Durc.Events do
       MyApp.Files.subscribe(%{organization_id: "o1"})
       MyApp.Files.unsubscribe(%{organization_id: "o1"})
 
-  It builds the topic of the params and calls `subscribe/3` of the
-  `:event_handler`, which knows where the events are published. See
-  `Durc.EventHandler`.
+  It calls `subscribe/3` of the `:event_handler` with the params. The
+  handler knows where the events are published, and gets the topic with
+  `MyApp.Files.topic(params)`. See `Durc.EventHandler`.
 
   ## Topic keys
 
@@ -150,6 +151,7 @@ defmodule Durc.Events do
   @type config :: %{
           required(:module) => module(),
           required(:crud) => module(),
+          required(:event_handler) => module(),
           optional(atom()) => term()
         }
 
@@ -177,14 +179,15 @@ defmodule Durc.Events do
 
   @doc """
   Subscribes the calling process to the events of the entities that match
-  `params`: to the topic `topic(params)`.
+  `params`.
 
   The default calls `c:Durc.EventHandler.subscribe/3` of the `:event_handler`.
   """
   @callback subscribe(Durc.Crud.params(), opts :: keyword()) :: any()
 
   @doc """
-  Unsubscribes the calling process from the topic `topic(params)`.
+  Unsubscribes the calling process from the events of the entities that
+  match `params`.
 
   The default calls `c:Durc.EventHandler.unsubscribe/3` of the `:event_handler`.
   """
@@ -295,8 +298,10 @@ defmodule Durc.Events do
   def __config__(module, opts) do
     opts = Keyword.validate!(opts, @options)
 
-    (is_atom(opts[:crud]) and opts[:crud] != nil) ||
-      raise ArgumentError, "use Durc.Events expects the :crud option to be a module"
+    for key <- [:crud, :event_handler] do
+      (is_atom(opts[key]) and opts[key] != nil) ||
+        raise ArgumentError, "use Durc.Events expects the #{inspect(key)} option to be a module"
+    end
 
     opts |> Map.new() |> Map.put(:module, module)
   end
@@ -304,7 +309,7 @@ defmodule Durc.Events do
   @doc """
   Calls `c:Durc.EventHandler.handle_event/5` of the `:event_handler` of the
   `events` module when `result` is the successful result of the `action`,
-  then returns `result`. Without an `:event_handler`, the event is ignored.
+  then returns `result`.
 
   The handler gets the entity before and after the operation:
 
@@ -403,48 +408,37 @@ defmodule Durc.Events do
 
   @doc """
   Default `c:subscribe/2`: calls `c:Durc.EventHandler.subscribe/3` of the
-  `:event_handler` with the topic of `params`.
+  `:event_handler` with the events module and the `params`.
 
-  Raises when there is no `:event_handler`, or when it has no `subscribe/3`.
+  Raises when the `:event_handler` has no `subscribe/3`.
   """
   @spec subscribe(config(), Durc.Crud.params(), keyword()) :: any()
   def subscribe(config, params, opts \\ []) do
-    handler!(config, :subscribe).subscribe(config.module, config.module.topic(params), opts)
+    handler!(config, :subscribe).subscribe(config.module, params, opts)
   end
 
   @doc """
   Default `c:unsubscribe/2`: calls `c:Durc.EventHandler.unsubscribe/3` of
-  the `:event_handler` with the topic of `params`.
+  the `:event_handler` with the events module and the `params`.
   """
   @spec unsubscribe(config(), Durc.Crud.params(), keyword()) :: any()
   def unsubscribe(config, params, opts \\ []) do
-    handler!(config, :unsubscribe).unsubscribe(config.module, config.module.topic(params), opts)
+    handler!(config, :unsubscribe).unsubscribe(config.module, params, opts)
   end
 
-  # Calls the event handler of the events module, if any.
+  # Calls the event handler of the events module.
   defp handle_event(events, action, old, new, opts) do
-    case Map.get(events.__durc_events__(), :event_handler) do
-      nil -> :ok
-      handler -> handler.handle_event(events, action, old, new, opts)
-    end
+    events.__durc_events__().event_handler.handle_event(events, action, old, new, opts)
   end
 
-  defp handler!(config, function) do
-    handler = Map.get(config, :event_handler)
-
-    cond do
-      handler == nil ->
-        raise ArgumentError,
-              "#{inspect(config.module)}.#{function}/2 needs the :event_handler option " <>
-                "of use Durc.Events"
-
-      Code.ensure_loaded?(handler) and function_exported?(handler, function, 3) ->
-        handler
-
-      true ->
-        raise ArgumentError,
-              "#{inspect(config.module)}.#{function}/2 needs #{inspect(handler)}.#{function}/3, " <>
-                "see Durc.EventHandler"
+  # The event handler, which must have the optional `function`.
+  defp handler!(%{event_handler: handler} = config, function) do
+    if Code.ensure_loaded?(handler) and function_exported?(handler, function, 3) do
+      handler
+    else
+      raise ArgumentError,
+            "#{inspect(config.module)}.#{function}/2 needs #{inspect(handler)}.#{function}/3, " <>
+              "see Durc.EventHandler"
     end
   end
 

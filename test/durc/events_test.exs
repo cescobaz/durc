@@ -1,7 +1,7 @@
 defmodule Durc.EventsTest do
   use ExUnit.Case, async: false
 
-  alias Durc.Test.{CustomFiles, File, FileEvents, Files, Org, Repo, SilentFileEvents}
+  alias Durc.Test.{CustomFiles, File, FileEvents, Files, Org, Repo, PlainFileEvents}
   alias Durc.Test.{TreeFileEvents, TreeFiles}
 
   setup do
@@ -97,7 +97,7 @@ defmodule Durc.EventsTest do
     end
 
     defmodule EchoEvents do
-      use Durc.Events, crud: EchoCrud
+      use Durc.Events, crud: EchoCrud, event_handler: Durc.Test.NoSubscribeEvents
     end
 
     opts = [x: 1, event: [actor: 1]]
@@ -190,13 +190,21 @@ defmodule Durc.EventsTest do
     end
   end
 
-  test "without options: the module is the name, :id the key, events are ignored", %{a: a} do
-    assert SilentFileEvents.topic(%{}) == "Durc.Test.SilentFileEvents/id:*"
-    assert length(SilentFileEvents.topics(a)) == 2
+  test "without the other options: the module is the name, :id the key", %{a: a} do
+    assert PlainFileEvents.topic(%{}) == "Durc.Test.PlainFileEvents/id:*"
+    assert length(PlainFileEvents.topics(a)) == 2
 
-    refute function_exported?(SilentFileEvents, :handle_event, 4)
-    assert {:ok, _, ^a} = SilentFileEvents.update(a, %{name: "x"})
-    refute_received {:event, _, _, _, _, _}
+    refute function_exported?(PlainFileEvents, :handle_event, 4)
+    assert {:ok, x, ^a} = PlainFileEvents.update(a, %{name: "x"})
+    assert_received {:event, PlainFileEvents, :update, ^a, ^x, []}
+  end
+
+  test "the :event_handler option is required" do
+    assert_raise ArgumentError, ~r/expects the :event_handler option/, fn ->
+      defmodule NoHandler do
+        use Durc.Events, crud: Durc.Test.Files
+      end
+    end
   end
 
   test "notify/4 sends the events after a transaction", %{a: a} do
@@ -257,25 +265,22 @@ defmodule Durc.EventsTest do
     refute_received {:event, _, _, _, _, _}
   end
 
-  test "subscribe/2 and unsubscribe/2 call the handler with the topic of the params", %{org: org} do
+  test "subscribe/2 and unsubscribe/2 call the handler with the params", %{org: org} do
     params = %{org_id: org.id}
     topic = FileEvents.topic(params)
 
     assert :ok = FileEvents.subscribe(params)
-    assert_received {:subscribe, FileEvents, ^topic, []}
+    assert_received {:subscribe, FileEvents, ^params, ^topic, []}
 
-    assert :ok = FileEvents.subscribe(%{"org_id" => org.id}, x: 1)
-    assert_received {:subscribe, FileEvents, ^topic, [x: 1]}
+    string_params = %{"org_id" => org.id}
+    assert :ok = FileEvents.subscribe(string_params, x: 1)
+    assert_received {:subscribe, FileEvents, ^string_params, ^topic, [x: 1]}
 
     assert :ok = FileEvents.unsubscribe(params)
-    assert_received {:unsubscribe, FileEvents, ^topic, []}
+    assert_received {:unsubscribe, FileEvents, ^params, ^topic, []}
   end
 
   test "subscribe/2 raises without a handler that can subscribe" do
-    assert_raise ArgumentError, ~r/needs the :event_handler option/, fn ->
-      SilentFileEvents.subscribe(%{})
-    end
-
     defmodule NoSubscribe do
       use Durc.Events, crud: Durc.Test.Files, event_handler: Durc.Test.NoSubscribeEvents
     end
@@ -296,7 +301,21 @@ defmodule Durc.EventsTest do
   end
 
   test "unknown or missing options raise" do
-    assert_raise ArgumentError, fn -> Durc.Events.__config__(M, crud: Files, x: 1) end
-    assert_raise ArgumentError, fn -> Durc.Events.__config__(M, name: "File") end
+    handler = Durc.Test.Events
+
+    assert %{crud: Files, event_handler: ^handler, module: M} =
+             Durc.Events.__config__(M, crud: Files, event_handler: handler)
+
+    assert_raise ArgumentError, fn ->
+      Durc.Events.__config__(M, crud: Files, event_handler: handler, x: 1)
+    end
+
+    assert_raise ArgumentError, ~r/:crud/, fn ->
+      Durc.Events.__config__(M, event_handler: handler)
+    end
+
+    assert_raise ArgumentError, ~r/:event_handler/, fn ->
+      Durc.Events.__config__(M, crud: Files)
+    end
   end
 end

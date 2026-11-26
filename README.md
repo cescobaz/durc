@@ -78,7 +78,9 @@ defmodule MyApp.Crud.Events do
   end
 
   @impl true
-  def subscribe(_events, topic, _opts), do: Phoenix.PubSub.subscribe(MyApp.PubSub, topic)
+  def subscribe(events, params, _opts) do
+    Phoenix.PubSub.subscribe(MyApp.PubSub, events.topic(params))
+  end
 end
 
 # a listener

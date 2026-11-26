@@ -19,10 +19,14 @@ defmodule Durc.EventHandler do
         end
 
         @impl true
-        def subscribe(_events, topic, _opts), do: Phoenix.PubSub.subscribe(MyApp.PubSub, topic)
+        def subscribe(events, params, _opts) do
+          Phoenix.PubSub.subscribe(MyApp.PubSub, events.topic(params))
+        end
 
         @impl true
-        def unsubscribe(_events, topic, _opts), do: Phoenix.PubSub.unsubscribe(MyApp.PubSub, topic)
+        def unsubscribe(events, params, _opts) do
+          Phoenix.PubSub.unsubscribe(MyApp.PubSub, events.topic(params))
+        end
       end
 
       defmodule MyApp.Files do
@@ -34,10 +38,15 @@ defmodule Durc.EventHandler do
   `MyApp.Files.update(file, attrs, event: [actor: user])`.
 
   A listener subscribes with `MyApp.Files.subscribe(params)`, which calls
-  `c:subscribe/3` with the topic of the params:
+  `c:subscribe/3` with the same params:
 
       MyApp.Files.subscribe(%{organization_id: "o1"})
-      # MyApp.Crud.Events.subscribe(MyApp.Files, "File/id:*/organization_id:o1", [])
+      # MyApp.Crud.Events.subscribe(MyApp.Files, %{organization_id: "o1"}, [])
+
+  Like `c:handle_event/5`, the handler gets the raw data and decides what
+  to do with it. The topic of the params is `events.topic(params)`, but
+  the handler is free to do something else: subscribe to more than one
+  topic, refuse some params, use another transport.
 
   `c:subscribe/3` and `c:unsubscribe/3` are optional. Without them, a
   listener subscribes by hand to `MyApp.Files.topic(params)`.
@@ -67,17 +76,21 @@ defmodule Durc.EventHandler do
             ) :: any()
 
   @doc """
-  Subscribes the calling process to a `topic` of the `events` module.
+  Subscribes the calling process to the events of the entities of the
+  `events` module that match `params`.
+
+  The topic of the params is `events.topic(params)`.
 
   `opts` are the options given to `subscribe/2` of the events module. The
   returned value is returned to the caller.
   """
-  @callback subscribe(events :: module(), Durc.Events.topic(), opts :: keyword()) :: any()
+  @callback subscribe(events :: module(), Durc.Crud.params(), opts :: keyword()) :: any()
 
   @doc """
-  Unsubscribes the calling process from a `topic` of the `events` module.
+  Unsubscribes the calling process from the events of the entities of the
+  `events` module that match `params`.
   """
-  @callback unsubscribe(events :: module(), Durc.Events.topic(), opts :: keyword()) :: any()
+  @callback unsubscribe(events :: module(), Durc.Crud.params(), opts :: keyword()) :: any()
 
   @optional_callbacks subscribe: 3, unsubscribe: 3
 end
