@@ -100,8 +100,73 @@ defmodule Durc.EctoTest do
       assert {:ok, %File{name: "x"} = x, ^a} = Files.update(a, %{name: "x"})
       assert {:ok, %File{name: "y", size: 9}, ^x} = Files.update(a.id, %{name: "y", size: 9})
 
-      # given a stale entity, old is the given entity
-      assert {:ok, %File{name: "z"}, ^a} = Files.update(a, %{name: "z"})
+      # given a stale entity, old is the row before the update
+      assert {:ok, %File{name: "z", size: 9}, %File{name: "y", size: 9}} =
+               Files.update(a, %{name: "z"})
+    end
+
+    test "update/2 of an entity only uses its primary key", %{a: a} do
+      {:ok, _, _} = Files.update(a.id, %{size: 7})
+
+      # the stale size and the local change of the name are ignored
+      stale = %{a | name: "local", size: 1}
+      assert {:ok, new, old} = Files.update(stale, %{name: "x"})
+      assert %File{name: "a", size: 7} = old
+      assert %File{name: "x", size: 7} = new
+
+      # a no-op on a stale entity returns the fresh row
+      assert {:ok, ^new, ^new} = Files.update(a, %{})
+    end
+
+    test "the :preload option preloads the returned entities", %{org1: org1, org2: org2, a: a} do
+      opts = [preload: [:org]]
+
+      assert {:ok, %File{org: ^org1} = d} = Files.create(%{name: "d", org_id: org1.id}, opts)
+      assert {:ok, %File{org: %Ecto.Association.NotLoaded{}}} = Files.create(%{name: "e"})
+
+      # new and old, each with its own org
+      assert {:ok, %File{org: ^org2}, %File{org: ^org1}} =
+               Files.update(d, %{org_id: org2.id}, opts)
+
+      assert {:ok, %File{org: ^org2}, %File{org: ^org2}} = Files.update(d.id, %{name: "x"}, opts)
+      assert {:ok, %File{org: %Ecto.Association.NotLoaded{}}, _} = Files.update(d, %{name: "y"})
+
+      # an entity given with a stale preload gets a fresh one
+      stale = %{d | org: org1}
+      assert {:ok, %File{org: ^org2}, %File{org: ^org2}} = Files.update(stale, %{name: "z"}, opts)
+
+      assert {:ok, %File{org: ^org2}} = Files.delete(d.id, opts)
+      assert {:ok, %File{org: ^org1}} = Files.delete(a, opts)
+      assert {:ok, []} = Files.get(%{id: a.id})
+    end
+
+    test "the :changeset option picks the changeset", %{a: a} do
+      attrs = %{name: "x", size: 5}
+
+      # by name, by function, with an entity and with an id
+      assert {:ok, %File{name: "a", size: 5}, ^a} =
+               Files.update(a, attrs, changeset: :size_changeset)
+
+      assert {:ok, %File{name: "a", size: 5}, _} =
+               Files.update(a.id, attrs, changeset: &File.size_changeset/2)
+
+      assert {:error, %Ecto.Changeset{errors: [size: _]}} =
+               Files.update(a.id, %{size: 0}, changeset: :size_changeset)
+
+      # create: size_changeset does not need a name
+      assert {:error, %Ecto.Changeset{}} = Files.create(%{size: 3})
+
+      assert {:ok, %File{name: nil, size: 3}} =
+               Files.create(%{size: 3}, changeset: :size_changeset)
+
+      # the default
+      assert {:ok, %File{name: "x", size: 5}, _} = Files.update(a, attrs)
+    end
+
+    test "update/2 of an entity that is gone or not saved is not found", %{a: a} do
+      assert {:ok, _} = Files.delete(a.id)
+      assert {:error, :not_found} = Files.update(a, %{name: "x"})
+      assert {:error, :not_found} = Files.update(%File{}, %{name: "x"})
     end
 
     test "update/2 and delete/1 by id roll back on error", %{a: a} do
@@ -127,7 +192,8 @@ defmodule Durc.EctoTest do
     test "the :lock option locks the row read by id", %{a: a} do
       assert_raise ArgumentError, ~r/lock/i, fn -> LockedFiles.update(a.id, %{name: "x"}) end
       assert_raise ArgumentError, ~r/lock/i, fn -> LockedFiles.delete(a.id) end
-      assert {:ok, %File{name: "x"}, ^a} = LockedFiles.update(a, %{name: "x"})
+      assert_raise ArgumentError, ~r/lock/i, fn -> LockedFiles.update(a, %{name: "x"}) end
+      assert {:ok, %File{}} = LockedFiles.delete(a)
     end
 
     test "delete/1 accepts the entity or its id", %{a: a, b: b, c: c} do

@@ -29,8 +29,9 @@ defmodule Durc.EventHandler do
         use Durc.Events, crud: MyApp.Files.Crud, event_handler: MyApp.Crud.Events
       end
 
-  `opts` are the options of the operation, e.g.
-  `MyApp.Files.update(file, attrs, actor: user)`.
+  `opts` are the options of the event: the value of the `:event` key of the
+  options of the operation, e.g.
+  `MyApp.Files.update(file, attrs, event: [actor: user])`.
 
   A listener subscribes to `MyApp.Files.topic(params)`.
   """

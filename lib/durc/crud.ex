@@ -54,7 +54,12 @@ defmodule Durc.Crud do
   @typedoc "The data to create or update an entity."
   @type attrs :: map()
 
-  @typedoc "Options of the operation, e.g. `[preload: [:user]]`."
+  @typedoc """
+  Options of the operation, e.g. `[preload: [:user]]`.
+
+  They are for the CRUD module. The options of an event are apart, under
+  the `:event` key of `Durc.Events`.
+  """
   @type opts :: keyword()
 
   @typedoc "The query of the storage, e.g. an `Ecto.Query`."
@@ -92,8 +97,9 @@ defmodule Durc.Crud do
   Updates one entity, given the entity or its id.
 
   Returns `{:ok, new, old}`: the entity after and before the update.
-  Given an id, reading the entity and updating it must be one atomic
-  step, so `old` is the entity the update was applied to.
+  Reading the entity and updating it must be one atomic step, so `old` is
+  the entity the update was applied to. This holds for an entity too: it
+  can be stale, so only its identity is used.
   """
   @callback update(entity() | id(), attrs(), opts()) ::
               {:ok, new :: entity(), old :: entity()} | {:error, any()}

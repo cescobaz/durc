@@ -59,15 +59,50 @@ defmodule Durc.EventsTest do
     assert_received {:event, FileEvents, :delete, ^deleted, nil, []}
   end
 
-  test "the options of the operation are passed to the CRUD and to the handler", %{a: a} do
-    assert {:ok, d} = FileEvents.create(%{name: "d"}, actor: 1)
+  test "the :event option is passed to the handler", %{a: a} do
+    assert {:ok, d} = FileEvents.create(%{name: "d"}, event: [actor: 1])
     assert_received {:event, _, :create, _, _, [actor: 1]}
 
-    assert {:ok, _, _} = FileEvents.update(d.id, %{name: "e"}, actor: 2)
+    assert {:ok, _, _} = FileEvents.update(d.id, %{name: "e"}, event: [actor: 2])
     assert_received {:event, _, :update, _, _, [actor: 2]}
 
-    assert {:ok, _} = FileEvents.delete(a, actor: 3)
+    assert {:ok, _} = FileEvents.delete(a, event: [actor: 3])
     assert_received {:event, _, :delete, _, _, [actor: 3]}
+
+    # any term
+    assert {:ok, _} = FileEvents.create(%{name: "f"}, event: %{actor: 4})
+    assert_received {:event, _, :create, _, _, %{actor: 4}}
+  end
+
+  test "the other options are passed to the CRUD module only", %{org: org, a: a} do
+    opts = [changeset: :size_changeset, preload: [:org], event: [actor: 1]]
+
+    assert {:ok, %File{name: "a", size: 5, org: ^org} = new, %File{org: ^org} = old} =
+             FileEvents.update(a, %{name: "x", size: 5}, opts)
+
+    assert_received {:event, FileEvents, :update, ^old, ^new, [actor: 1]}
+
+    # without :event, the handler gets []
+    assert {:ok, _, _} = FileEvents.update(a, %{size: 6}, changeset: :size_changeset)
+    assert_received {:event, FileEvents, :update, _, _, []}
+  end
+
+  test "the :event option does not reach the CRUD module" do
+    defmodule EchoCrud do
+      def create(attrs, opts), do: {:ok, {attrs, opts}}
+      def update(id, attrs, opts), do: {:ok, {id, attrs, opts}, :old}
+      def delete(id, opts), do: {:ok, {id, opts}}
+    end
+
+    defmodule EchoEvents do
+      use Durc.Events, crud: EchoCrud
+    end
+
+    opts = [x: 1, event: [actor: 1]]
+
+    assert {:ok, {%{}, [x: 1]}} = EchoEvents.create(%{}, opts)
+    assert {:ok, {1, %{}, [x: 1]}, :old} = EchoEvents.update(1, %{}, opts)
+    assert {:ok, {1, [x: 1]}} = EchoEvents.delete(1, opts)
   end
 
   test "nothing is sent on error", %{a: a} do

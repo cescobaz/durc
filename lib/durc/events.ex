@@ -19,11 +19,26 @@ defmodule Durc.Events do
   `Durc.Crud` too). Its `create/2`, `update/3` and `delete/2` call the
   CRUD module, then `handle_event/4` when the operation succeeds:
 
-      MyApp.Files.update(file_or_id, %{name: "b.txt"}, actor: user)
-      # MyApp.Files.Crud.update(file_or_id, %{name: "b.txt"}, actor: user)
-      # MyApp.Files.handle_event(:update, old, new, actor: user)
+      MyApp.Files.update(file_or_id, %{name: "b.txt"})
+      # MyApp.Files.Crud.update(file_or_id, %{name: "b.txt"}, [])
+      # MyApp.Files.handle_event(:update, old, new, [])
 
   The reads (`get_query/2`, `get/2`, `count/1`) only call the CRUD module.
+
+  ## The options of an operation
+
+  `create/2`, `update/3` and `delete/2` split their options in two:
+
+    * the `:event` key holds the options of the event. Its value is passed
+      to `handle_event/4`, `[]` when the key is missing;
+    * every other key is passed to the CRUD module.
+
+  So the handler never gets the options of the CRUD, and the CRUD never
+  gets the ones of the event:
+
+      MyApp.Files.update(file, attrs, preload: [:organization], event: [actor: user])
+      # MyApp.Files.Crud.update(file, attrs, preload: [:organization])
+      # MyApp.Files.handle_event(:update, old, new, actor: user)
 
   ## Options
 
@@ -139,7 +154,8 @@ defmodule Durc.Events do
   | `:update` | the entity before | the entity after   |
   | `:delete` | the entity before | `nil`              |
 
-  `opts` are the options given to the operation. The returned value is ignored.
+  `opts` are the options of the event: the value of the `:event` key of
+  the options of the operation. The returned value is ignored.
 
   It can publish the event, e.g. to a `Phoenix.PubSub`, on the `c:topics/1`
   of `old` and of `new`.
@@ -174,23 +190,29 @@ defmodule Durc.Events do
 
       @impl Durc.Crud
       def create(attrs, opts \\ []) do
+        {event, opts} = Keyword.pop(opts, :event, [])
+
         attrs
         |> @durc_events.crud.create(opts)
-        |> Durc.Events.notify(__MODULE__, :create, opts)
+        |> Durc.Events.notify(__MODULE__, :create, event)
       end
 
       @impl Durc.Crud
       def update(entity_or_id, attrs, opts \\ []) do
+        {event, opts} = Keyword.pop(opts, :event, [])
+
         entity_or_id
         |> @durc_events.crud.update(attrs, opts)
-        |> Durc.Events.notify(__MODULE__, :update, opts)
+        |> Durc.Events.notify(__MODULE__, :update, event)
       end
 
       @impl Durc.Crud
       def delete(entity_or_id, opts \\ []) do
+        {event, opts} = Keyword.pop(opts, :event, [])
+
         entity_or_id
         |> @durc_events.crud.delete(opts)
-        |> Durc.Events.notify(__MODULE__, :delete, opts)
+        |> Durc.Events.notify(__MODULE__, :delete, event)
       end
 
       @impl Durc.Events
@@ -242,6 +264,9 @@ defmodule Durc.Events do
     * `:delete` - `{:ok, old}`
 
   Any other result, like `{:error, reason}`, is returned untouched.
+
+  `opts` are the options of the event, passed as they are to
+  `c:handle_event/4` (here they are not under the `:event` key).
 
       MyApp.Files.Crud.update(id, attrs)
       |> Durc.Events.notify(MyApp.Files, :update, actor: user)

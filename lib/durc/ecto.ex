@@ -30,17 +30,23 @@ if Code.ensure_loaded?(Ecto) do
       * `:nil_as_value` - the fields where a missing or `nil` param means
         "the value is `nil`". See "Nil as value". Defaults to `[]`.
       * `:lock` - whether `update/3` and `delete/2` lock the row (`FOR UPDATE`)
-        when they read it by id. Defaults to `true` on PostgreSQL and MySQL,
+        when they read it. Defaults to `true` on PostgreSQL and MySQL,
         `false` on the other databases.
 
-    ## Update and delete by id
+    ## Update and delete
 
-    Given an id, `update/3` and `delete/2` read the entity and write it in
-    one transaction, with the row locked (see the `:lock` option). So the
-    `old` of `{:ok, new, old}` is the entity the update was applied to, and
-    two updates at the same time do not overwrite each other.
+    `update/3` always reads the entity and writes it in one transaction,
+    with the row locked (see the `:lock` option). So the `old` of
+    `{:ok, new, old}` is the entity the update was applied to, and two
+    updates at the same time do not overwrite each other.
 
-    Given an entity, there is no read: `old` is the given entity.
+    Given an entity, `update/3` uses only its primary key and reads the row
+    again: the given entity can be stale, `old` and `new` never are. Its
+    other fields, changes and preloads are ignored. When the row is gone,
+    it returns `{:error, :not_found}`.
+
+    Given an id, `delete/2` does the same. Given an entity, it deletes it
+    without reading it.
 
     ## Returned values
 
@@ -122,6 +128,31 @@ if Code.ensure_loaded?(Ecto) do
     ## Options of `get/2` and `get_query/2`
 
       * `:preload` - the associations to preload.
+
+    ## Options of `create/2`, `update/3` and `delete/2`
+
+      * `:preload` - the associations to preload in the returned entities:
+        the created entity, both `new` and `old` of an update, the deleted
+        entity.
+
+            MyApp.Files.Crud.update(file, attrs, preload: [:organization])
+            # {:ok, %File{organization: %Organization{}}, %File{organization: %Organization{}}}
+
+        In `update/3`, and in `delete/2` by id, the preload runs in the
+        same transaction as the write. A deleted entity is preloaded before
+        it is deleted.
+
+    Only for `create/2` and `update/3`:
+
+      * `:changeset` - the changeset to use instead of `changeset/2` of the
+        schema. A function of the schema, by name, or any function that takes
+        the entity and the attrs:
+
+            MyApp.Files.Crud.update(file, attrs, changeset: :rename_changeset)
+            MyApp.Files.Crud.update(file, attrs, changeset: &MyApp.Files.File.rename_changeset/2)
+
+        In `update/3` it gets the entity just read from the database, so
+        the read, the lock and the transaction stay the same.
 
     ## Overrides
 
@@ -276,33 +307,38 @@ if Code.ensure_loaded?(Ecto) do
     Default `c:Durc.Crud.create/2`: inserts the changeset of the schema.
     """
     @spec create(config(), Durc.Crud.attrs(), Durc.Crud.opts()) :: Durc.Crud.result(struct())
-    def create(config, attrs, _opts \\ []) do
+    def create(config, attrs, opts \\ []) do
       config.schema
       |> struct()
-      |> config.schema.changeset(attrs)
+      |> changeset(config, attrs, opts)
       |> config.repo.insert()
+      |> case do
+        {:ok, entity} -> {:ok, load(entity, config, opts)}
+        {:error, changeset} -> {:error, changeset}
+      end
     end
 
     @doc """
     Default `c:Durc.Crud.update/3`: updates the entity with the changeset
     of the schema and returns `{:ok, new, old}`.
 
-    An id is read and updated in one transaction, with the row locked.
+    The entity is always read again (by the id, or by the primary key of
+    the given entity) and updated in one transaction, with the row locked.
     """
     @spec update(config(), struct() | Durc.Crud.id(), Durc.Crud.attrs(), Durc.Crud.opts()) ::
             {:ok, struct(), struct()} | {:error, any()}
     def update(config, entity_or_id, attrs, opts \\ [])
 
-    def update(%{schema: schema} = config, %{__struct__: schema} = entity, attrs, _opts) do
-      with {:ok, new} <- entity |> schema.changeset(attrs) |> config.repo.update() do
-        {:ok, new, entity}
-      end
+    # The given entity can be stale: only its primary key is used.
+    def update(%{schema: schema} = config, %{__struct__: schema} = entity, attrs, opts) do
+      update(config, {:primary_key, Map.take(entity, primary_key(config))}, attrs, opts)
     end
 
     def update(config, id, attrs, opts) do
       transaction(config, fn ->
-        with {:ok, entity} <- fetch(config, id) do
-          config.module.update(entity, attrs, opts)
+        with {:ok, old} <- fetch(config, id),
+             {:ok, new} <- old |> changeset(config, attrs, opts) |> config.repo.update() do
+          {:ok, load(new, config, opts), load(old, config, opts)}
         end
       end)
     end
@@ -316,8 +352,8 @@ if Code.ensure_loaded?(Ecto) do
             Durc.Crud.result(struct())
     def delete(config, entity_or_id, opts \\ [])
 
-    def delete(%{schema: schema} = config, %{__struct__: schema} = entity, _opts) do
-      config.repo.delete(entity)
+    def delete(%{schema: schema} = config, %{__struct__: schema} = entity, opts) do
+      entity |> load(config, opts) |> config.repo.delete()
     end
 
     def delete(config, id, opts) do
@@ -417,12 +453,43 @@ if Code.ensure_loaded?(Ecto) do
       end
     end
 
+    # Preloads the associations of the :preload option.
+    defp load(entity, config, opts) do
+      case Keyword.get(opts, :preload, []) do
+        [] -> entity
+        preloads -> config.repo.preload(entity, preloads)
+      end
+    end
+
+    # The changeset of the :changeset option, or changeset/2 of the schema.
+    defp changeset(entity, config, attrs, opts) do
+      case Keyword.get(opts, :changeset, :changeset) do
+        fun when is_function(fun, 2) -> fun.(entity, attrs)
+        name when is_atom(name) -> apply(config.schema, name, [entity, attrs])
+      end
+    end
+
+    # Reads one entity by id, or by the primary key of an entity, with the
+    # row locked.
     defp fetch(_config, nil), do: {:error, :not_found}
 
     defp fetch(config, id) do
       queryable = if lock?(config), do: lock(config.schema, "FOR UPDATE"), else: config.schema
 
-      case config.repo.get(queryable, id) do
+      entity =
+        case id do
+          {:primary_key, key} ->
+            if Enum.any?(key, fn {_field, value} -> value == nil end) do
+              nil
+            else
+              config.repo.get_by(queryable, Map.to_list(key))
+            end
+
+          id ->
+            config.repo.get(queryable, id)
+        end
+
+      case entity do
         nil -> {:error, :not_found}
         entity -> {:ok, entity}
       end

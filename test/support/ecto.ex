@@ -27,6 +27,13 @@ defmodule Durc.Test.File do
     |> cast(attrs, [:name, :size, :parent_id, :org_id])
     |> validate_required([:name])
   end
+
+  # only the size can change
+  def size_changeset(file, attrs) do
+    file
+    |> cast(attrs, [:size])
+    |> validate_number(:size, greater_than: 0)
+  end
 end
 
 defmodule Durc.Test.FileQuery do
