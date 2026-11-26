@@ -24,33 +24,37 @@ end
 
 ## Usage
 
+With Ecto, `use Durc.Ecto` gives the default implementation:
+
 ```elixir
-defmodule MyApp.Users.Crud do
-  @behaviour Durc.Crud
-
-  @impl true
-  def get_query(params, _opts \\ []) do
-    case Map.fetch(params, :org_id) do
-      {:ok, org_id} -> {:ok, fn user -> user.org_id == org_id end}
-      :error -> {:error, :org_id_required}
-    end
-  end
-
-  @impl true
-  def get(params, opts \\ []) do
-    with {:ok, query} <- get_query(params, opts) do
-      {:ok, Enum.filter(MyApp.Store.all(:users), query)}
-    end
-  end
-
-  # count/1, create/1, update/2, delete/1 ...
+defmodule MyApp.Files.Crud do
+  use Durc.Ecto,
+    repo: MyApp.Repo,
+    schema: MyApp.Files.File,
+    topic_keys: [:id, :organization_id]
 end
+
+{:ok, file} = MyApp.Files.Crud.create(%{name: "a.txt", organization_id: "o1"})
+{:ok, [file]} = MyApp.Files.Crud.get(%{"organization_id" => "o1", "limit" => 10})
+{:ok, 1} = MyApp.Files.Crud.count(%{organization_id: "o1"})
+{:ok, file} = MyApp.Files.Crud.update(file.id, %{name: "b.txt"})
+{:ok, file} = MyApp.Files.Crud.delete(file)
 ```
+
+Every function can be overridden. See `Durc.Ecto`.
+
+Ecto is an optional dependency, add it to your deps:
+
+```elixir
+{:ecto_sql, "~> 3.10"}
+```
+
+Without Ecto, implement the `Durc.Crud` behaviour by hand.
 
 ## Roadmap
 
 - [x] `Durc.Crud` behaviour
-- [ ] Ecto implementation (one macro per operation)
+- [x] Ecto implementation
 - [ ] Events
 
 ## License
