@@ -120,6 +120,30 @@ defmodule Durc.EventsTest do
     assert TreeFileEvents.topic(%{org_id: org.id}) == "File/id:*/org_id:#{org.id}/parent_id:nil"
   end
 
+  test "topics/1 takes a list of entities and returns unique topics", %{a: a} do
+    {:ok, x, ^a} = Files.update(a, %{org_id: nil})
+
+    # id: both; org_id: each its own + *
+    assert FileEvents.topics(a) == [
+             "File/id:#{a.id}/org_id:#{a.org_id}",
+             "File/id:#{a.id}/org_id:*",
+             "File/id:*/org_id:#{a.org_id}",
+             "File/id:*/org_id:*"
+           ]
+
+    topics = FileEvents.topics([a, x])
+    assert topics == Enum.uniq(topics)
+    assert Enum.sort(topics) == Enum.sort(Enum.uniq(FileEvents.topics(a) ++ FileEvents.topics(x)))
+    assert length(topics) == 4
+
+    # nil is skipped: the old of a create, the new of a delete
+    assert FileEvents.topics([nil, a]) == FileEvents.topics(a)
+    assert FileEvents.topics([a, nil]) == FileEvents.topics(a)
+    assert FileEvents.topics([a, a]) == FileEvents.topics(a)
+    assert FileEvents.topics([nil, nil]) == []
+    assert FileEvents.topics([]) == []
+  end
+
   test "a :nil_as_value topic key reads nil as a value", %{a: a, b: b} do
     assert TreeFileEvents.topic(%{}) == "File/id:*/org_id:*/parent_id:nil"
     # nil is a value like any other: the value and *

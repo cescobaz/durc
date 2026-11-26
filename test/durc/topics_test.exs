@@ -36,6 +36,13 @@ defmodule Durc.TopicsTest do
     end
   end
 
+  test "topics/3 has no duplicates when a value is * or nil" do
+    assert Topics.topics("File", [:id], %{id: "*"}) == ["File/id:*"]
+
+    assert Topics.topics("File", [{:parent_id, :nil_as_value}], %{parent_id: "nil"}) ==
+             Topics.topics("File", [{:parent_id, :nil_as_value}], %{parent_id: nil})
+  end
+
   test "topic/3 works with a struct" do
     assert Topics.topic("Range", [:first, :last], 1..3) == "Range/first:1/last:3"
   end

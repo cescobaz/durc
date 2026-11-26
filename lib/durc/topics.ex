@@ -104,7 +104,7 @@ defmodule Durc.Topics do
   Returns every topic an event of `entity` is published to.
 
   Every key is set to its value and to `*`, in every combination. The
-  first topic is the most specific one.
+  first topic is the most specific one. There are no duplicates.
 
   A `nil` value depends on the key:
 
@@ -151,6 +151,7 @@ defmodule Durc.Topics do
       for value <- values, rest <- acc, do: [segment(key, value) | rest]
     end)
     |> Enum.map(&join(name, &1))
+    |> Enum.uniq()
   end
 
   # Returns `{key, nil_as}` sorted by key, where `nil_as` is the value of

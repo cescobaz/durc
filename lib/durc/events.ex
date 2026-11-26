@@ -139,11 +139,18 @@ defmodule Durc.Events do
   @callback topic(Durc.Crud.params()) :: topic()
 
   @doc """
-  Returns every topic an event of `entity` is published to.
+  Returns every topic an event of `entity` is published to, without
+  duplicates.
 
   It holds `topic(params)` for every `params` that match the entity.
+
+  It also takes a list of entities and returns the topics of all of them,
+  still without duplicates. A `nil` in the list is skipped, so the `old`
+  and the `new` of an event can be given as they are:
+
+      topics([old, new])
   """
-  @callback topics(Durc.Crud.entity()) :: [topic()]
+  @callback topics(Durc.Crud.entity() | [Durc.Crud.entity() | nil]) :: [topic()]
 
   @doc """
   Handles the event of a successful create, update or delete.
@@ -157,8 +164,8 @@ defmodule Durc.Events do
   `opts` are the options of the event: the value of the `:event` key of
   the options of the operation. The returned value is ignored.
 
-  It can publish the event, e.g. to a `Phoenix.PubSub`, on the `c:topics/1`
-  of `old` and of `new`.
+  It can publish the event, e.g. to a `Phoenix.PubSub`, on the topics of
+  `old` and of `new`: `topics([old, new])`.
   """
   @callback handle_event(
               action(),
@@ -303,11 +310,21 @@ defmodule Durc.Events do
 
   @doc """
   Default `c:topics/1`, built by `Durc.Topics.topics/3`.
+
+  Takes an entity or a list of entities, and returns unique topics.
   """
-  @spec topics(config(), Durc.Crud.entity()) :: [topic()]
-  def topics(config, entity) do
-    Durc.Topics.topics(name(config), topic_keys(config), entity)
+  @spec topics(config(), Durc.Crud.entity() | [Durc.Crud.entity() | nil]) :: [topic()]
+  def topics(config, entities) when is_list(entities) do
+    name = name(config)
+    keys = topic_keys(config)
+
+    entities
+    |> Enum.reject(&is_nil/1)
+    |> Enum.flat_map(&Durc.Topics.topics(name, keys, &1))
+    |> Enum.uniq()
   end
+
+  def topics(config, entity), do: topics(config, [entity])
 
   @doc """
   Default `c:handle_event/4`: calls the `:event_handler`, if any, with the

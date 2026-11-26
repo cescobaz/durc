@@ -70,13 +70,7 @@ defmodule MyApp.Crud.Events do
 
   @impl true
   def handle_event(events, action, old, new, _opts) do
-    topics =
-      [old, new]
-      |> Enum.reject(&is_nil/1)
-      |> Enum.flat_map(&events.topics/1)
-      |> Enum.uniq()
-
-    for topic <- topics do
+    for topic <- events.topics([old, new]) do
       Phoenix.PubSub.broadcast(MyApp.PubSub, topic, {action, old, new})
     end
   end

@@ -13,13 +13,7 @@ defmodule Durc.EventHandler do
         def handle_event(events, action, old, new, opts) do
           # an update goes to the old topics too, so a listener of the
           # old query learns that the entity left
-          topics =
-            [old, new]
-            |> Enum.reject(&is_nil/1)
-            |> Enum.flat_map(&events.topics/1)
-            |> Enum.uniq()
-
-          for topic <- topics do
+          for topic <- events.topics([old, new]) do
             Phoenix.PubSub.broadcast(MyApp.PubSub, topic, {action, old, new, opts[:actor]})
           end
         end
