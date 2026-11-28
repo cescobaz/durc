@@ -13,6 +13,7 @@ if Code.ensure_loaded?(Ecto) do
         MyApp.Files.Crud.get_many(%{"organization_id" => "o1", "limit" => 10})
         MyApp.Files.Crud.get(%{id: id})
         MyApp.Files.Crud.count(%{organization_id: "o1"})
+        MyApp.Files.Crud.contains?(%{organization_id: "o1"}, file_or_id)
         MyApp.Files.Crud.update(file_or_id, %{name: "b.txt"})
         MyApp.Files.Crud.delete(file_or_id)
 
@@ -28,6 +29,8 @@ if Code.ensure_loaded?(Ecto) do
       * `:query` - the module that validates the params. See "Params".
       * `:order_by` - the order of `get_many/2`, as in `Ecto.Query.order_by/3`.
         Defaults to the primary key, ascending.
+      * `:filters` - the params that are not equality filters, e.g. a
+        search. See "Filters". Defaults to `[]`.
       * `:nil_as_value` - the fields where a missing or `nil` param means
         "the value is `nil`". See "Nil as value". Defaults to `[]`.
       * `:lock` - whether `update/3` and `delete/2` lock the row (`FOR UPDATE`)
@@ -104,6 +107,41 @@ if Code.ensure_loaded?(Ecto) do
     Only the fields of the query module can be filters, and a required field
     makes a filter mandatory. Without an `order_by` field, the order can not
     be changed by the params.
+
+    ## Filters
+
+    By default every param is an equality filter on the field of the same
+    name. The `:filters` option gives other params a filter of their own.
+    The order, the pagination and the preloads stay the default ones.
+
+        use Durc.Ecto,
+          repo: MyApp.Repo,
+          schema: MyApp.Files.File,
+          query: MyApp.Files.Crud.Query,
+          filters: [search: {:search, [:name, :description]}, before: :before]
+
+        import Ecto.Query
+
+        def before(query, id), do: where(query, [f], f.id < ^id)
+
+        get_many(%{organization_id: "o1", search: "report", before: 100})
+
+    A filter is one of:
+
+      * `{:search, fields}` - a case-insensitive search: the rows where one
+        of the `fields` contains the text of the param. See `search/4`.
+      * a function name - a public function of the CRUD module that takes
+        the query and the value of the param, and returns the query.
+      * a remote function of two arguments, e.g. `&MyApp.Filters.before/2`.
+
+    A param that is missing, `nil` or `:any` is no filter, as for the
+    equality filters. With a query module, the param must be one of its
+    fields, e.g. `field :search, :string`. Without one, a search param is
+    cast to a string and the other ones are passed as they are.
+
+    A filter that is not an equality can not be a topic key of
+    `Durc.Events`: the topic is wider than the query. A listener asks
+    `contains?/3` whether an entity is in its query.
 
     ## Nil as value
 
@@ -197,7 +235,7 @@ if Code.ensure_loaded?(Ecto) do
 
     import Ecto.Query
 
-    @options [:repo, :schema, :query, :order_by, :nil_as_value, :lock]
+    @options [:repo, :schema, :query, :order_by, :filters, :nil_as_value, :lock]
     @lock_adapters [Ecto.Adapters.Postgres, Ecto.Adapters.MyXQL]
     @pagination [:offset, :limit]
     @reserved [:order_by | @pagination]
@@ -232,6 +270,11 @@ if Code.ensure_loaded?(Ecto) do
         def count(params, opts \\ []), do: Durc.Ecto.count(@durc_config, params, opts)
 
         @impl Durc.Crud
+        def contains?(params, entity_or_id, opts \\ []) do
+          Durc.Ecto.contains?(@durc_config, params, entity_or_id, opts)
+        end
+
+        @impl Durc.Crud
         def create(attrs, opts \\ []), do: Durc.Ecto.create(@durc_config, attrs, opts)
 
         @impl Durc.Crud
@@ -252,6 +295,8 @@ if Code.ensure_loaded?(Ecto) do
                        get: 2,
                        count: 1,
                        count: 2,
+                       contains?: 2,
+                       contains?: 3,
                        create: 1,
                        create: 2,
                        update: 2,
@@ -270,8 +315,19 @@ if Code.ensure_loaded?(Ecto) do
           raise ArgumentError, "use Durc.Ecto expects the #{inspect(key)} option to be a module"
       end
 
+      for {key, filter} <- Keyword.get(opts, :filters) || [] do
+        valid_filter?(filter) ||
+          raise ArgumentError,
+                "use Durc.Ecto expects the filter of #{inspect(key)} to be {:search, fields}, " <>
+                  "a function name or a remote function of two arguments, got: #{inspect(filter)}"
+      end
+
       opts |> Map.new() |> Map.put(:module, module)
     end
+
+    defp valid_filter?({:search, [_ | _] = fields}), do: Enum.all?(fields, &is_atom/1)
+    defp valid_filter?(name) when is_atom(name), do: name != nil
+    defp valid_filter?(fun), do: is_function(fun, 2)
 
     @doc """
     Default `c:Durc.Crud.get_query/2`: validates `params`, then builds the
@@ -282,11 +338,15 @@ if Code.ensure_loaded?(Ecto) do
     def get_query(config, params, opts \\ []) do
       {params, any} = pop_any(params)
       nil_as_value = Enum.reject(Map.get(config, :nil_as_value) || [], &(to_string(&1) in any))
+      filters = Map.get(config, :filters) || []
 
       with {:ok, validated} <- validate(config, params) do
+        validated = to_map(validated)
+
         query =
           config.schema
-          |> filter(validated, nil_as_value: nil_as_value)
+          |> filter(Map.drop(validated, Keyword.keys(filters)), nil_as_value: nil_as_value)
+          |> custom_filters(config, filters, validated)
           |> order_by(^(Map.get(validated, :order_by) || order(config)))
           |> paginate(validated)
           |> preload(^Keyword.get(opts, :preload, []))
@@ -336,6 +396,41 @@ if Code.ensure_loaded?(Ecto) do
           Enum.reduce([:order_by, :limit, :offset, :preload], query, &exclude(&2, &1))
 
         {:ok, config.repo.aggregate(query, :count)}
+      end
+    end
+
+    @doc """
+    Default `c:Durc.Crud.contains?/3`: asks the database whether the query
+    of `get_query/2`, without its order, pagination and preloads, selects
+    the entity.
+
+    Given an entity, only its primary key is used. The row is read again,
+    so the answer holds for every filter: the ones of the params, the
+    `:filters` and an overridden `get_query/2`.
+
+    Raises `ArgumentError` when `get_query/2` returns an error, e.g. on
+    invalid params.
+    """
+    @spec contains?(config(), Durc.Crud.params(), struct() | Durc.Crud.id(), Durc.Crud.opts()) ::
+            boolean()
+    def contains?(config, params, entity_or_id, opts \\ []) do
+      query =
+        case config.module.get_query(params, opts) do
+          {:ok, query} ->
+            query
+
+          {:error, reason} ->
+            raise ArgumentError,
+                  "#{inspect(config.module)}.contains?/3 got invalid params: #{inspect(reason)}"
+        end
+
+      case primary_key_filter(config, entity_or_id) do
+        nil ->
+          false
+
+        key ->
+          query = Enum.reduce([:order_by, :limit, :offset, :preload], query, &exclude(&2, &1))
+          config.repo.exists?(where(query, ^key))
       end
     end
 
@@ -437,6 +532,45 @@ if Code.ensure_loaded?(Ecto) do
     end
 
     @doc """
+    Adds a case-insensitive search: the rows where one of the `fields`
+    contains `text`.
+
+    `%` and `_` in `text` are searched as they are. An empty `fields` list
+    is not allowed.
+
+        Durc.Ecto.search(MyApp.Files.File, [:name, :description], "report")
+        # from f in MyApp.Files.File,
+        #   where: f.name ILIKE '%report%' or f.description ILIKE '%report%'
+
+    ## Options
+
+      * `:ilike` - whether the database has `ILIKE`. Defaults to `true`;
+        `false` uses `LIKE`, which ignores the case on SQLite and, with
+        the default collations, on MySQL. The `{:search, fields}` filter
+        of `use Durc.Ecto` sets it from the adapter of the repo.
+    """
+    @spec search(Ecto.Queryable.t(), [atom(), ...], String.t(), keyword()) :: Ecto.Query.t()
+    def search(queryable, [first | rest], text, opts \\ []) when is_binary(text) do
+      pattern = "%" <> String.replace(text, ~r/[%_!]/, "!\\0") <> "%"
+      ilike? = Keyword.get(opts, :ilike, true)
+
+      condition =
+        Enum.reduce(rest, contains_text(first, pattern, ilike?), fn field, condition ->
+          dynamic([e], ^condition or ^contains_text(field, pattern, ilike?))
+        end)
+
+      where(Ecto.Queryable.to_query(queryable), ^condition)
+    end
+
+    # "!" is the escape character: unlike a backslash, it is written the
+    # same way in a string of every database.
+    defp contains_text(field, pattern, true),
+      do: dynamic([e], fragment("? ILIKE ? ESCAPE '!'", field(e, ^field), ^pattern))
+
+    defp contains_text(field, pattern, false),
+      do: dynamic([e], fragment("? LIKE ? ESCAPE '!'", field(e, ^field), ^pattern))
+
+    @doc """
     Adds the `:offset` and the `:limit` of `params` to the query, when not `nil`.
     """
     @spec paginate(Ecto.Queryable.t(), map()) :: Ecto.Query.t()
@@ -452,13 +586,21 @@ if Code.ensure_loaded?(Ecto) do
 
     defp validate(%{query: query}, params) when query != nil, do: query.validate(params)
 
-    # No query module: the fields of the schema are the filters.
-    defp validate(%{schema: schema}, params) do
+    # No query module: the fields of the schema are the filters, with the
+    # params of the :filters option.
+    defp validate(%{schema: schema} = config, params) do
       fields = schema.__schema__(:fields) -- schema.__schema__(:embeds)
+
+      filter_types =
+        Map.new(Map.get(config, :filters) || [], fn
+          {key, {:search, _fields}} -> {key, :string}
+          {key, _filter} -> {key, :any}
+        end)
 
       types =
         fields
         |> Map.new(&{&1, schema.__schema__(:type, &1)})
+        |> Map.merge(filter_types)
         |> Map.merge(%{
           offset: :integer,
           limit: :integer,
@@ -470,6 +612,47 @@ if Code.ensure_loaded?(Ecto) do
       |> Ecto.Changeset.validate_number(:offset, greater_than_or_equal_to: 0)
       |> Ecto.Changeset.validate_number(:limit, greater_than_or_equal_to: 0)
       |> Ecto.Changeset.apply_action(:validate)
+    end
+
+    # Applies the filters of the :filters option to the params that are set.
+    defp custom_filters(query, config, filters, validated) do
+      Enum.reduce(filters, query, fn {key, filter}, query ->
+        case Map.get(validated, key) do
+          nil -> query
+          value -> custom_filter(query, config, filter, value)
+        end
+      end)
+    end
+
+    defp custom_filter(query, config, {:search, fields}, value),
+      do: search(query, fields, to_string(value), ilike: ilike?(config))
+
+    defp custom_filter(query, config, name, value) when is_atom(name),
+      do: apply(config.module, name, [query, value])
+
+    defp custom_filter(query, _config, fun, value), do: fun.(query, value)
+
+    defp ilike?(config), do: config.repo.__adapter__() == Ecto.Adapters.Postgres
+
+    # The primary key of an entity or of an id, as the filters of a
+    # `where`. `nil` when it is not known.
+    defp primary_key_filter(%{schema: schema} = config, %{__struct__: schema} = entity) do
+      key = entity |> Map.take(primary_key(config)) |> Map.to_list()
+      if Enum.any?(key, fn {_field, value} -> value == nil end), do: nil, else: key
+    end
+
+    defp primary_key_filter(_config, nil), do: nil
+
+    defp primary_key_filter(config, id) do
+      case primary_key(config) do
+        [field] ->
+          [{field, id}]
+
+        fields ->
+          raise ArgumentError,
+                "#{inspect(config.schema)} has the primary key #{inspect(fields)}: " <>
+                  "contains?/3 needs the entity, not an id"
+      end
     end
 
     # Runs `fun` in a transaction and returns its result. An error result

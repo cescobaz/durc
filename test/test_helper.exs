@@ -10,6 +10,7 @@ Repo.query!("""
 CREATE TABLE files (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT,
+  label TEXT,
   size INTEGER,
   parent_id INTEGER,
   org_id INTEGER,

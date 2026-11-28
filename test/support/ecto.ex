@@ -18,13 +18,14 @@ defmodule Durc.Test.File do
     field(:name, :string)
     field(:size, :integer)
     field(:parent_id, :integer)
+    field(:label, :string)
     field(:deleted_at, :utc_datetime)
     belongs_to(:org, Durc.Test.Org)
   end
 
   def changeset(file, attrs) do
     file
-    |> cast(attrs, [:name, :size, :parent_id, :org_id])
+    |> cast(attrs, [:name, :label, :size, :parent_id, :org_id])
     |> validate_required([:name])
   end
 
@@ -46,11 +47,12 @@ defmodule Durc.Test.FileQuery do
     field(:limit, :integer, default: 2)
     field(:order_by, Durc.Ecto.OrderBy, fields: [:name])
     field(:org_id, :integer)
+    field(:search, :string)
   end
 
   def validate(params) do
     %__MODULE__{}
-    |> cast(params, [:offset, :limit, :order_by, :org_id])
+    |> cast(params, [:offset, :limit, :order_by, :org_id, :search])
     |> validate_required([:org_id])
     |> apply_action(:validate)
   end
@@ -93,7 +95,8 @@ defmodule Durc.Test.CustomFiles do
     repo: Durc.Test.Repo,
     schema: Durc.Test.File,
     query: Durc.Test.FileQuery,
-    order_by: [desc: :name]
+    order_by: [desc: :name],
+    filters: [search: {:search, [:name]}]
 
   import Ecto.Query
 
@@ -114,6 +117,28 @@ defmodule Durc.Test.CustomFiles do
   end
 
   def delete(id, opts), do: super(id, opts)
+end
+
+defmodule Durc.Test.Filters do
+  import Ecto.Query
+
+  def max_size(query, size), do: where(query, [f], f.size <= ^size)
+end
+
+# no query module: the filters are params next to the fields of the schema
+defmodule Durc.Test.FilteredFiles do
+  use Durc.Ecto,
+    repo: Durc.Test.Repo,
+    schema: Durc.Test.File,
+    filters: [
+      search: {:search, [:name, :label]},
+      min_size: :min_size,
+      max_size: &Durc.Test.Filters.max_size/2
+    ]
+
+  import Ecto.Query
+
+  def min_size(query, size), do: where(query, [f], f.size >= ^size)
 end
 
 defmodule Durc.Test.LockedFiles do

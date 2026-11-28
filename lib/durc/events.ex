@@ -23,7 +23,7 @@ defmodule Durc.Events do
       # MyApp.Files.Crud.update(file_or_id, %{name: "b.txt"}, [])
       # MyApp.EventsAdapter.handle_event(MyApp.Files, :update, old, new, [])
 
-  The reads (`get_query/2`, `get_many/2`, `get/2`, `count/2`) only call the
+  The reads (`get_query/2`, `get_many/2`, `get/2`, `count/2`, `contains?/3`) only call the
   CRUD module.
 
   ## The options of an operation
@@ -203,6 +203,11 @@ defmodule Durc.Events do
       def count(params, opts \\ []), do: @durc_events.crud.count(params, opts)
 
       @impl Durc.Crud
+      def contains?(params, entity_or_id, opts \\ []) do
+        @durc_events.crud.contains?(params, entity_or_id, opts)
+      end
+
+      @impl Durc.Crud
       def create(attrs, opts \\ []) do
         {event, opts} = Keyword.pop(opts, :event, [])
 
@@ -255,6 +260,8 @@ defmodule Durc.Events do
                      get: 2,
                      count: 1,
                      count: 2,
+                     contains?: 2,
+                     contains?: 3,
                      create: 1,
                      create: 2,
                      update: 2,

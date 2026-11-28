@@ -3,7 +3,7 @@ defmodule Durc.EctoTest do
 
   import Ecto.Query
 
-  alias Durc.Test.{CustomFiles, File, Files, LockedFiles, Org, Repo, TreeFiles}
+  alias Durc.Test.{CustomFiles, File, FilteredFiles, Files, LockedFiles, Org, Repo, TreeFiles}
 
   setup do
     Repo.delete_all(File)
@@ -281,6 +281,120 @@ defmodule Durc.EctoTest do
       end
 
       assert_raise ArgumentError, fn -> Durc.Ecto.__config__(M, schema: File) end
+    end
+  end
+
+  describe "filters" do
+    test "{:search, fields} keeps the rows where a field contains the text", %{a: a, b: b, c: c} do
+      {:ok, a, _} = Files.update(a, %{name: "Report 2026", label: "x"})
+      {:ok, b, _} = Files.update(b, %{name: "notes", label: "Old REPORT"})
+
+      assert {:ok, [^a, ^b]} = FilteredFiles.get_many(%{search: "report"})
+      assert {:ok, [^a, ^b]} = FilteredFiles.get_many(%{"search" => "EPOR"})
+      assert {:ok, [^a]} = FilteredFiles.get_many(%{search: "2026"})
+      assert {:ok, []} = FilteredFiles.get_many(%{search: "nope"})
+      assert {:ok, 2} = FilteredFiles.count(%{search: "report"})
+
+      # a missing, nil, empty or :any search is no filter
+      assert {:ok, [^a, ^b, ^c]} = FilteredFiles.get_many(%{})
+      assert {:ok, [^a, ^b, ^c]} = FilteredFiles.get_many(%{search: nil})
+      assert {:ok, [^a, ^b, ^c]} = FilteredFiles.get_many(%{"search" => ""})
+      assert {:ok, [^a, ^b, ^c]} = FilteredFiles.get_many(%{search: :any})
+    end
+
+    test "{:search, fields} searches % and _ as they are", %{a: a, b: b} do
+      {:ok, a, _} = Files.update(a, %{name: "100% done"})
+      {:ok, b, _} = Files.update(b, %{name: "a_b!"})
+
+      assert {:ok, [^a]} = FilteredFiles.get_many(%{search: "0%"})
+      assert {:ok, [^b]} = FilteredFiles.get_many(%{search: "_"})
+      assert {:ok, [^b]} = FilteredFiles.get_many(%{search: "b!"})
+      assert {:ok, []} = FilteredFiles.get_many(%{search: "%%"})
+    end
+
+    test "a function filter gets the query and the value", %{org1: org1, a: a, b: b, c: c} do
+      # by name, a function of the CRUD module
+      assert {:ok, [^b, ^c]} = FilteredFiles.get_many(%{min_size: 2})
+      # a remote function
+      assert {:ok, [^a]} = FilteredFiles.get_many(%{max_size: 1})
+      # with the equality filters, the order and the pagination
+      assert {:ok, [^b]} = FilteredFiles.get_many(%{org_id: org1.id, min_size: 2})
+      assert {:ok, [^c]} = FilteredFiles.get_many(%{min_size: 2, order_by: "-id", limit: 1})
+      assert {:ok, 2} = FilteredFiles.count(%{min_size: 2})
+    end
+
+    test "the filters work with a query module and an overridden get_query/2", %{
+      org1: org1,
+      a: a,
+      b: b
+    } do
+      assert {:ok, [^a]} = CustomFiles.get_many(%{org_id: org1.id, search: "A"})
+      assert {:ok, [^b, ^a]} = CustomFiles.get_many(%{org_id: org1.id})
+      assert {:ok, 1} = CustomFiles.count(%{org_id: org1.id, search: "b"})
+    end
+
+    test "search/4 builds a query", %{a: a, b: b} do
+      assert Repo.all(Durc.Ecto.search(File, [:name], "A", ilike: false)) == [a]
+
+      assert Repo.all(
+               File
+               |> where(size: 2)
+               |> Durc.Ecto.search([:name, :label], "b", ilike: false)
+             ) == [b]
+    end
+
+    test "an invalid filter raises" do
+      for filter <- [{:search, []}, {:search, ["name"]}, nil, "min_size", &Function.identity/1] do
+        assert_raise ArgumentError, ~r/expects the filter of :search/, fn ->
+          Durc.Ecto.__config__(Mod, repo: Repo, schema: File, filters: [search: filter])
+        end
+      end
+    end
+  end
+
+  describe "contains?/3" do
+    test "tells whether the entity matches the params", %{org1: org1, org2: org2, a: a, c: c} do
+      assert Files.contains?(%{}, a)
+      assert Files.contains?(%{org_id: org1.id}, a)
+      assert Files.contains?(%{org_id: org1.id}, a.id)
+      refute Files.contains?(%{org_id: org2.id}, a)
+      refute Files.contains?(%{org_id: org1.id}, c.id)
+
+      assert_raise ArgumentError, ~r/contains\?\/3 got invalid params/, fn ->
+        Files.contains?(%{id: "x"}, a)
+      end
+    end
+
+    test "ignores the pagination and the order", %{org1: org1, b: b} do
+      assert {:ok, [_a]} = Files.get_many(%{org_id: org1.id, limit: 1})
+      assert Files.contains?(%{org_id: org1.id, limit: 1, order_by: "id"}, b)
+      assert Files.contains?(%{org_id: org1.id, offset: 5}, b, preload: [:org])
+    end
+
+    test "reads the row again: a stale, gone or unsaved entity", %{org1: org1, a: a} do
+      {:ok, _moved, _} = Files.update(a, %{size: 9})
+
+      # the given entity still has size 1
+      refute Files.contains?(%{size: 1}, a)
+      assert Files.contains?(%{size: 9}, a)
+
+      assert {:ok, _} = Files.delete(a)
+      refute Files.contains?(%{org_id: org1.id}, a)
+      refute Files.contains?(%{}, %File{})
+      refute Files.contains?(%{}, nil)
+      refute Files.contains?(%{}, -1)
+    end
+
+    test "uses the filters and the overridden get_query/2", %{org1: org1, a: a, b: b} do
+      assert FilteredFiles.contains?(%{search: "A"}, a)
+      refute FilteredFiles.contains?(%{search: "A"}, b)
+      refute FilteredFiles.contains?(%{min_size: 2}, a)
+
+      # CustomFiles hides the deleted files
+      assert CustomFiles.contains?(%{org_id: org1.id}, b)
+      assert {:ok, _} = CustomFiles.delete(b.id)
+      refute CustomFiles.contains?(%{org_id: org1.id}, b)
+      assert CustomFiles.contains?(%{org_id: org1.id}, b, with_deleted: true)
     end
   end
 
