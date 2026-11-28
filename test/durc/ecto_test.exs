@@ -352,49 +352,47 @@ defmodule Durc.EctoTest do
     end
   end
 
-  describe "contains?/3" do
+  describe "contains/3" do
     test "tells whether the entity matches the params", %{org1: org1, org2: org2, a: a, c: c} do
-      assert Files.contains?(%{}, a)
-      assert Files.contains?(%{org_id: org1.id}, a)
-      assert Files.contains?(%{org_id: org1.id}, a.id)
-      refute Files.contains?(%{org_id: org2.id}, a)
-      refute Files.contains?(%{org_id: org1.id}, c.id)
+      assert {:ok, true} = Files.contains(%{}, a)
+      assert {:ok, true} = Files.contains(%{org_id: org1.id}, a)
+      assert {:ok, true} = Files.contains(%{org_id: org1.id}, a.id)
+      assert {:ok, false} = Files.contains(%{org_id: org2.id}, a)
+      assert {:ok, false} = Files.contains(%{org_id: org1.id}, c.id)
 
-      assert_raise ArgumentError, ~r/contains\?\/3 got invalid params/, fn ->
-        Files.contains?(%{id: "x"}, a)
-      end
+      assert {:error, %Ecto.Changeset{}} = Files.contains(%{id: "x"}, a)
     end
 
     test "ignores the pagination and the order", %{org1: org1, b: b} do
       assert {:ok, [_a]} = Files.get_many(%{org_id: org1.id, limit: 1})
-      assert Files.contains?(%{org_id: org1.id, limit: 1, order_by: "id"}, b)
-      assert Files.contains?(%{org_id: org1.id, offset: 5}, b, preload: [:org])
+      assert {:ok, true} = Files.contains(%{org_id: org1.id, limit: 1, order_by: "id"}, b)
+      assert {:ok, true} = Files.contains(%{org_id: org1.id, offset: 5}, b, preload: [:org])
     end
 
     test "reads the row again: a stale, gone or unsaved entity", %{org1: org1, a: a} do
       {:ok, _moved, _} = Files.update(a, %{size: 9})
 
       # the given entity still has size 1
-      refute Files.contains?(%{size: 1}, a)
-      assert Files.contains?(%{size: 9}, a)
+      assert {:ok, false} = Files.contains(%{size: 1}, a)
+      assert {:ok, true} = Files.contains(%{size: 9}, a)
 
       assert {:ok, _} = Files.delete(a)
-      refute Files.contains?(%{org_id: org1.id}, a)
-      refute Files.contains?(%{}, %File{})
-      refute Files.contains?(%{}, nil)
-      refute Files.contains?(%{}, -1)
+      assert {:ok, false} = Files.contains(%{org_id: org1.id}, a)
+      assert {:ok, false} = Files.contains(%{}, %File{})
+      assert {:ok, false} = Files.contains(%{}, nil)
+      assert {:ok, false} = Files.contains(%{}, -1)
     end
 
     test "uses the filters and the overridden get_query/2", %{org1: org1, a: a, b: b} do
-      assert FilteredFiles.contains?(%{search: "A"}, a)
-      refute FilteredFiles.contains?(%{search: "A"}, b)
-      refute FilteredFiles.contains?(%{min_size: 2}, a)
+      assert {:ok, true} = FilteredFiles.contains(%{search: "A"}, a)
+      assert {:ok, false} = FilteredFiles.contains(%{search: "A"}, b)
+      assert {:ok, false} = FilteredFiles.contains(%{min_size: 2}, a)
 
       # CustomFiles hides the deleted files
-      assert CustomFiles.contains?(%{org_id: org1.id}, b)
+      assert {:ok, true} = CustomFiles.contains(%{org_id: org1.id}, b)
       assert {:ok, _} = CustomFiles.delete(b.id)
-      refute CustomFiles.contains?(%{org_id: org1.id}, b)
-      assert CustomFiles.contains?(%{org_id: org1.id}, b, with_deleted: true)
+      assert {:ok, false} = CustomFiles.contains(%{org_id: org1.id}, b)
+      assert {:ok, true} = CustomFiles.contains(%{org_id: org1.id}, b, with_deleted: true)
     end
   end
 

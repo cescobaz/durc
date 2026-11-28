@@ -7,13 +7,12 @@ defmodule Durc.Crud do
 
   ## Rules
 
-    * Every callback returns `{:ok, value}` or `{:error, reason}`, but
-      `c:contains?/3`, which returns a boolean.
+    * Every callback returns `{:ok, value}` or `{:error, reason}`.
     * `c:get_many/2` and `c:get/2` take the same `params`: `c:get_many/2`
       returns a list, `c:get/2` returns the one entity that matches.
     * `c:update/3` and `c:delete/2` work on one entity, given the entity
       or its id.
-    * `c:contains?/3` tells whether one entity is among the entities that
+    * `c:contains/3` tells whether one entity is among the entities that
       match `params`.
     * `c:update/3` returns the entity after and before: `{:ok, new, old}`.
     * `c:get_query/2` turns `params` into the query of the storage.
@@ -52,7 +51,7 @@ defmodule Durc.Crud do
           end
         end
 
-        # count/2, contains?/3, create/2, update/3, delete/2 ...
+        # count/2, contains/3, create/2, update/3, delete/2 ...
       end
   """
 
@@ -111,8 +110,6 @@ defmodule Durc.Crud do
   Counts the entities that match `params`.
 
   Uses the same filters as `c:get_many/2` and ignores the pagination.
-  It takes the same `opts` as `c:get_many/2`; the ones that only shape the
-  list, like a preload, do not change the count.
   """
   @callback count(params(), opts()) :: result(non_neg_integer())
 
@@ -120,17 +117,9 @@ defmodule Durc.Crud do
   Tells whether the entity, given as the entity or its id, is among the
   entities that match `params`.
 
-  Uses the same filters as `c:get_many/2` and ignores the pagination: it
-  answers for the whole query, not for one page of it. An entity that no
-  longer exists is not contained.
-
-  A listener of the events of a query asks it after an update: is the
-  entity still in my list?
-
-  Returns a boolean. Invalid `params` raise: the listener got them from
-  a list it already loaded, so they are a bug there, not an answer.
+  Uses the same filters as `c:get_many/2` and ignores the pagination.
   """
-  @callback contains?(params(), entity() | id(), opts()) :: boolean()
+  @callback contains(params(), entity() | id(), opts()) :: result(boolean())
 
   @doc """
   Creates an entity.

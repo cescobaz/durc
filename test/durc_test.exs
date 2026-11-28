@@ -36,15 +36,12 @@ defmodule DurcTest do
     end
 
     @impl true
-    def contains?(params, item_or_id, opts \\ [])
+    def contains(params, item_or_id, opts \\ [])
 
-    def contains?(params, %{id: id}, opts), do: contains?(params, id, opts)
+    def contains(params, %{id: id}, opts), do: contains(params, id, opts)
 
-    def contains?(params, id, opts) do
-      case get_many(params, opts) do
-        {:ok, items} -> Enum.any?(items, &(&1.id == id))
-        {:error, reason} -> raise ArgumentError, "invalid params: #{inspect(reason)}"
-      end
+    def contains(params, id, opts) do
+      with {:ok, items} <- get_many(params, opts), do: {:ok, Enum.any?(items, &(&1.id == id))}
     end
 
     @impl true
@@ -90,7 +87,7 @@ defmodule DurcTest do
   test "declares the callbacks" do
     assert Enum.sort(Durc.Crud.behaviour_info(:callbacks)) ==
              [
-               contains?: 3,
+               contains: 3,
                count: 2,
                create: 2,
                delete: 2,
@@ -121,10 +118,10 @@ defmodule DurcTest do
     assert {:error, :too_many_results} = MemoryCrud.get(%{org: "x"})
     assert {:error, :invalid_params} = MemoryCrud.get(nil)
     assert {:ok, 3} = MemoryCrud.count(%{})
-    assert MemoryCrud.contains?(%{org: "x"}, a)
-    assert MemoryCrud.contains?(%{org: "x"}, 2)
-    refute MemoryCrud.contains?(%{org: "x"}, 9)
-    assert_raise ArgumentError, fn -> MemoryCrud.contains?(nil, a) end
+    assert {:ok, true} = MemoryCrud.contains(%{org: "x"}, a)
+    assert {:ok, true} = MemoryCrud.contains(%{org: "x"}, 2)
+    assert {:ok, false} = MemoryCrud.contains(%{org: "x"}, 9)
+    assert {:error, :invalid_params} = MemoryCrud.contains(nil, a)
 
     assert {:ok, %{id: 1, name: "z"}, ^a} = MemoryCrud.update(1, %{name: "z"})
     assert {:ok, %{id: 2, name: "y"}, ^b} = MemoryCrud.update(b, %{name: "y"})

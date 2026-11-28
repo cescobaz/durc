@@ -13,7 +13,7 @@ if Code.ensure_loaded?(Ecto) do
         MyApp.Files.Crud.get_many(%{"organization_id" => "o1", "limit" => 10})
         MyApp.Files.Crud.get(%{id: id})
         MyApp.Files.Crud.count(%{organization_id: "o1"})
-        MyApp.Files.Crud.contains?(%{organization_id: "o1"}, file_or_id)
+        MyApp.Files.Crud.contains(%{organization_id: "o1"}, file_or_id)
         MyApp.Files.Crud.update(file_or_id, %{name: "b.txt"})
         MyApp.Files.Crud.delete(file_or_id)
 
@@ -130,6 +130,7 @@ if Code.ensure_loaded?(Ecto) do
 
       * `{:search, fields}` - a case-insensitive search: the rows where one
         of the `fields` contains the text of the param. See `search/4`.
+        It uses `ILIKE` on PostgreSQL and `LIKE` on the other databases.
       * a function name - a public function of the CRUD module that takes
         the query and the value of the param, and returns the query.
       * a remote function of two arguments, e.g. `&MyApp.Filters.before/2`.
@@ -138,10 +139,6 @@ if Code.ensure_loaded?(Ecto) do
     equality filters. With a query module, the param must be one of its
     fields, e.g. `field :search, :string`. Without one, a search param is
     cast to a string and the other ones are passed as they are.
-
-    A filter that is not an equality can not be a topic key of
-    `Durc.Events`: the topic is wider than the query. A listener asks
-    `contains?/3` whether an entity is in its query.
 
     ## Nil as value
 
@@ -174,8 +171,7 @@ if Code.ensure_loaded?(Ecto) do
 
       * `:preload` - the associations to preload.
 
-    `count/2` takes the same options and passes them to `get_query/2`. It
-    ignores the preload.
+    `count/2` and `contains/3` pass their options to `get_query/2`.
 
     ## Options of `create/2`, `update/3` and `delete/2`
 
@@ -270,8 +266,8 @@ if Code.ensure_loaded?(Ecto) do
         def count(params, opts \\ []), do: Durc.Ecto.count(@durc_config, params, opts)
 
         @impl Durc.Crud
-        def contains?(params, entity_or_id, opts \\ []) do
-          Durc.Ecto.contains?(@durc_config, params, entity_or_id, opts)
+        def contains(params, entity_or_id, opts \\ []) do
+          Durc.Ecto.contains(@durc_config, params, entity_or_id, opts)
         end
 
         @impl Durc.Crud
@@ -295,8 +291,8 @@ if Code.ensure_loaded?(Ecto) do
                        get: 2,
                        count: 1,
                        count: 2,
-                       contains?: 2,
-                       contains?: 3,
+                       contains: 2,
+                       contains: 3,
                        create: 1,
                        create: 2,
                        update: 2,
@@ -385,8 +381,7 @@ if Code.ensure_loaded?(Ecto) do
     Default `c:Durc.Crud.count/2`: counts the rows of the query of
     `get_query/2`, without its order, pagination and preloads.
 
-    `opts` are passed to `get_query/2`, so a custom one gets the same
-    options from `get_many/2` and from `count/2`.
+    `opts` are passed to `get_query/2`.
     """
     @spec count(config(), Durc.Crud.params(), Durc.Crud.opts()) ::
             Durc.Crud.result(non_neg_integer())
@@ -400,37 +395,26 @@ if Code.ensure_loaded?(Ecto) do
     end
 
     @doc """
-    Default `c:Durc.Crud.contains?/3`: asks the database whether the query
+    Default `c:Durc.Crud.contains/3`: asks the database whether the query
     of `get_query/2`, without its order, pagination and preloads, selects
     the entity.
 
-    Given an entity, only its primary key is used. The row is read again,
-    so the answer holds for every filter: the ones of the params, the
-    `:filters` and an overridden `get_query/2`.
-
-    Raises `ArgumentError` when `get_query/2` returns an error, e.g. on
-    invalid params.
+    Given an entity, only its primary key is used: the row is read again.
     """
-    @spec contains?(config(), Durc.Crud.params(), struct() | Durc.Crud.id(), Durc.Crud.opts()) ::
-            boolean()
-    def contains?(config, params, entity_or_id, opts \\ []) do
-      query =
-        case config.module.get_query(params, opts) do
-          {:ok, query} ->
-            query
+    @spec contains(config(), Durc.Crud.params(), struct() | Durc.Crud.id(), Durc.Crud.opts()) ::
+            Durc.Crud.result(boolean())
+    def contains(config, params, entity_or_id, opts \\ []) do
+      with {:ok, query} <- config.module.get_query(params, opts) do
+        case primary_key_filter(config, entity_or_id) do
+          nil ->
+            {:ok, false}
 
-          {:error, reason} ->
-            raise ArgumentError,
-                  "#{inspect(config.module)}.contains?/3 got invalid params: #{inspect(reason)}"
+          key ->
+            query =
+              Enum.reduce([:order_by, :limit, :offset, :preload], query, &exclude(&2, &1))
+
+            {:ok, config.repo.exists?(where(query, ^key))}
         end
-
-      case primary_key_filter(config, entity_or_id) do
-        nil ->
-          false
-
-        key ->
-          query = Enum.reduce([:order_by, :limit, :offset, :preload], query, &exclude(&2, &1))
-          config.repo.exists?(where(query, ^key))
       end
     end
 
@@ -544,10 +528,8 @@ if Code.ensure_loaded?(Ecto) do
 
     ## Options
 
-      * `:ilike` - whether the database has `ILIKE`. Defaults to `true`;
-        `false` uses `LIKE`, which ignores the case on SQLite and, with
-        the default collations, on MySQL. The `{:search, fields}` filter
-        of `use Durc.Ecto` sets it from the adapter of the repo.
+      * `:ilike` - uses `ILIKE` when `true`, `LIKE` when `false`.
+        Defaults to `true`.
     """
     @spec search(Ecto.Queryable.t(), [atom(), ...], String.t(), keyword()) :: Ecto.Query.t()
     def search(queryable, [first | rest], text, opts \\ []) when is_binary(text) do
@@ -651,7 +633,7 @@ if Code.ensure_loaded?(Ecto) do
         fields ->
           raise ArgumentError,
                 "#{inspect(config.schema)} has the primary key #{inspect(fields)}: " <>
-                  "contains?/3 needs the entity, not an id"
+                  "contains/3 needs the entity, not an id"
       end
     end
 
