@@ -54,7 +54,7 @@ if Code.ensure_loaded?(Ecto) do
 
     ## Returned values
 
-      * `get_many/2` returns `{:ok, entities}`, `count/1` returns `{:ok, integer}`.
+      * `get_many/2` returns `{:ok, entities}`, `count/2` returns `{:ok, integer}`.
       * `get/2` takes the same params as `get_many/2` and returns
         `{:ok, entity}` when exactly one entity matches, `{:error, :not_found}`
         for none and `{:error, :too_many_results}` for more.
@@ -136,6 +136,9 @@ if Code.ensure_loaded?(Ecto) do
 
       * `:preload` - the associations to preload.
 
+    `count/2` takes the same options and passes them to `get_query/2`. It
+    ignores the preload.
+
     ## Options of `create/2`, `update/3` and `delete/2`
 
       * `:preload` - the associations to preload in the returned entities:
@@ -164,7 +167,7 @@ if Code.ensure_loaded?(Ecto) do
     ## Overrides
 
     Every function can be overridden. The default functions call each other
-    through the CRUD module, so `get_many/2` and `count/1` use a custom `get_query/2`.
+    through the CRUD module, so `get_many/2` and `count/2` use a custom `get_query/2`.
 
         defmodule MyApp.Files.Crud do
           use Durc.Ecto, repo: MyApp.Repo, schema: MyApp.Files.File
@@ -226,7 +229,7 @@ if Code.ensure_loaded?(Ecto) do
         def get(params, opts \\ []), do: Durc.Ecto.get(@durc_config, params, opts)
 
         @impl Durc.Crud
-        def count(params), do: Durc.Ecto.count(@durc_config, params)
+        def count(params, opts \\ []), do: Durc.Ecto.count(@durc_config, params, opts)
 
         @impl Durc.Crud
         def create(attrs, opts \\ []), do: Durc.Ecto.create(@durc_config, attrs, opts)
@@ -248,6 +251,7 @@ if Code.ensure_loaded?(Ecto) do
                        get: 1,
                        get: 2,
                        count: 1,
+                       count: 2,
                        create: 1,
                        create: 2,
                        update: 2,
@@ -318,12 +322,16 @@ if Code.ensure_loaded?(Ecto) do
     end
 
     @doc """
-    Default `c:Durc.Crud.count/1`: counts the rows of the query of
+    Default `c:Durc.Crud.count/2`: counts the rows of the query of
     `get_query/2`, without its order, pagination and preloads.
+
+    `opts` are passed to `get_query/2`, so a custom one gets the same
+    options from `get_many/2` and from `count/2`.
     """
-    @spec count(config(), Durc.Crud.params()) :: Durc.Crud.result(non_neg_integer())
-    def count(config, params) do
-      with {:ok, query} <- config.module.get_query(params, []) do
+    @spec count(config(), Durc.Crud.params(), Durc.Crud.opts()) ::
+            Durc.Crud.result(non_neg_integer())
+    def count(config, params, opts \\ []) do
+      with {:ok, query} <- config.module.get_query(params, opts) do
         query =
           Enum.reduce([:order_by, :limit, :offset, :preload], query, &exclude(&2, &1))
 

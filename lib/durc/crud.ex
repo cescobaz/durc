@@ -49,7 +49,7 @@ defmodule Durc.Crud do
           end
         end
 
-        # count/1, create/2, update/3, delete/2 ...
+        # count/2, create/2, update/3, delete/2 ...
       end
   """
 
@@ -108,8 +108,10 @@ defmodule Durc.Crud do
   Counts the entities that match `params`.
 
   Uses the same filters as `c:get_many/2` and ignores the pagination.
+  It takes the same `opts` as `c:get_many/2`; the ones that only shape the
+  list, like a preload, do not change the count.
   """
-  @callback count(params()) :: result(non_neg_integer())
+  @callback count(params(), opts()) :: result(non_neg_integer())
 
   @doc """
   Creates an entity.

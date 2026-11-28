@@ -100,8 +100,9 @@ defmodule Durc.EctoTest do
       assert {:error, %Ecto.Changeset{}} = Files.get_query(%{id: "x"})
     end
 
-    test "count/1 uses the filters and ignores the pagination", %{org1: org1} do
+    test "count/2 uses the filters and ignores the pagination", %{org1: org1} do
       assert {:ok, 3} = Files.count(%{})
+      assert {:ok, 3} = Files.count(%{}, preload: [:org])
       assert {:ok, 2} = Files.count(%{org_id: org1.id, limit: 1, offset: 1})
       assert {:ok, 0} = Files.count(%{id: -1})
       assert {:error, %Ecto.Changeset{}} = Files.count(%{id: "x"})
@@ -264,6 +265,12 @@ defmodule Durc.EctoTest do
 
       assert {:ok, [^a]} = CustomFiles.get_many(%{org_id: org1.id})
       assert {:ok, 1} = CustomFiles.count(%{org_id: org1.id})
+
+      # the options reach the overridden get_query/2, from both
+      assert {:ok, [%File{deleted_at: %DateTime{}}, ^a]} =
+               CustomFiles.get_many(%{org_id: org1.id}, with_deleted: true)
+
+      assert {:ok, 2} = CustomFiles.count(%{org_id: org1.id}, with_deleted: true)
       assert {:ok, 2} = Files.count(%{org_id: org1.id})
       assert {:error, :not_found} = CustomFiles.delete(-1)
     end

@@ -34,6 +34,7 @@ defmodule Durc.EventsTest do
     assert FileEvents.get_many(params) == CustomFiles.get_many(params)
     assert {:ok, [^b, ^a]} = FileEvents.get_many(params)
     assert {:ok, 2} = FileEvents.count(params)
+    assert {:ok, 2} = FileEvents.count(params, preload: [:org])
     assert {:error, :too_many_results} = FileEvents.get(params)
     assert {:ok, ^a} = FileEvents.get(%{org_id: org.id, order_by: "name", limit: 1})
     assert {:ok, %Ecto.Query{}} = FileEvents.get_query(params)

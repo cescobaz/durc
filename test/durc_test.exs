@@ -31,8 +31,8 @@ defmodule DurcTest do
     end
 
     @impl true
-    def count(params) do
-      with {:ok, items} <- get_many(params), do: {:ok, length(items)}
+    def count(params, opts \\ []) do
+      with {:ok, items} <- get_many(params, opts), do: {:ok, length(items)}
     end
 
     @impl true
@@ -78,7 +78,7 @@ defmodule DurcTest do
   test "declares the callbacks" do
     assert Enum.sort(Durc.Crud.behaviour_info(:callbacks)) ==
              [
-               count: 1,
+               count: 2,
                create: 2,
                delete: 2,
                get: 2,

@@ -99,8 +99,10 @@ defmodule Durc.Test.CustomFiles do
 
   @impl true
   def get_query(params, opts) do
+    {with_deleted, opts} = Keyword.pop(opts, :with_deleted, false)
+
     with {:ok, query} <- super(params, opts) do
-      {:ok, where(query, [f], is_nil(f.deleted_at))}
+      if with_deleted, do: {:ok, query}, else: {:ok, where(query, [f], is_nil(f.deleted_at))}
     end
   end
 
