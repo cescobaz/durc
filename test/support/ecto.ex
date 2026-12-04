@@ -58,34 +58,6 @@ defmodule Durc.Test.FileQuery do
   end
 end
 
-defmodule Durc.Test.EventsAdapter do
-  use Durc.Events.Adapter
-
-  @impl true
-  def handle_event(events, action, old, new, opts) do
-    send(self(), {:event, events, action, old, new, opts})
-  end
-
-  @impl true
-  def subscribe(events, params, opts) do
-    send(self(), {:subscribe, events, params, topic(events, params), opts})
-    :ok
-  end
-
-  @impl true
-  def unsubscribe(events, params, opts) do
-    send(self(), {:unsubscribe, events, params, topic(events, params), opts})
-    :ok
-  end
-end
-
-defmodule Durc.Test.NoSubscribeAdapter do
-  use Durc.Events.Adapter
-
-  @impl true
-  def handle_event(_events, _action, _old, _new, _opts), do: :ok
-end
-
 defmodule Durc.Test.Files do
   use Durc.Ecto, repo: Durc.Test.Repo, schema: Durc.Test.File
 end
@@ -145,51 +117,9 @@ defmodule Durc.Test.LockedFiles do
   use Durc.Ecto, repo: Durc.Test.Repo, schema: Durc.Test.File, lock: true
 end
 
-defmodule Durc.Test.FileEvents do
-  use Durc.Events,
-    crud: Durc.Test.CustomFiles,
-    name: "File",
-    topic_keys: [:id, :org_id],
-    adapter: Durc.Test.EventsAdapter
-end
-
-defmodule Durc.Test.PlainFileEvents do
-  use Durc.Events, crud: Durc.Test.Files, adapter: Durc.Test.EventsAdapter
-end
-
 defmodule Durc.Test.TreeFiles do
   use Durc.Ecto,
     repo: Durc.Test.Repo,
     schema: Durc.Test.File,
     nil_as_value: [:parent_id]
-end
-
-defmodule Durc.Test.TreeFileEvents do
-  use Durc.Events,
-    crud: Durc.Test.TreeFiles,
-    name: "File",
-    adapter: Durc.Test.EventsAdapter,
-    topic_keys: [:id, :org_id, {:parent_id, :nil_as_value}]
-end
-
-defmodule Durc.Test.PrefixAdapter do
-  use Durc.Events.Adapter
-
-  @impl true
-  def handle_event(events, action, old, new, _opts) do
-    send(self(), {:topics, action, topics(events, [old, new])})
-  end
-
-  @impl true
-  def topic(events, params), do: "v2:" <> super(events, params)
-
-  @impl true
-  def topics(events, entities), do: Enum.map(super(events, entities), &("v2:" <> &1))
-end
-
-defmodule Durc.Test.PrefixFileEvents do
-  use Durc.Events,
-    crud: Durc.Test.Files,
-    name: "File",
-    adapter: Durc.Test.PrefixAdapter
 end

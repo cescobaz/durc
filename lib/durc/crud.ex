@@ -18,7 +18,6 @@ defmodule Durc.Crud do
     * `c:get_query/2` turns `params` into the query of the storage.
       The other callbacks build on it, so they always agree on the filters.
     * No side effects: a CRUD module changes the data and nothing else.
-      The events live on top of it, see `Durc.Events`.
     * No permission checks. The caller checks them before calling the CRUD.
 
   ## Example
@@ -69,9 +68,6 @@ defmodule Durc.Crud do
 
   @typedoc """
   Options of the operation, e.g. `[preload: [:user]]`.
-
-  They are for the CRUD module. The options of an event are apart, under
-  the `:event` key of `Durc.Events`.
   """
   @type opts :: keyword()
 

@@ -19,7 +19,7 @@ if Code.ensure_loaded?(Ecto) do
 
     It needs the optional `:ecto` dependency.
 
-    It has no side effects. For the events, see `Durc.Events`.
+    It has no side effects.
 
     ## Options
 
@@ -162,10 +162,6 @@ if Code.ensure_loaded?(Ecto) do
     it can only come from the code, never from the params of a request.
 
     `update/3` and `delete/2` by id are not affected.
-
-    With `Durc.Events`, give the same fields the same option in its
-    `:topic_keys` (`{:parent_id, :nil_as_value}`), so the topic and the query
-    of the same params select the same entities.
 
     ## Options of `get_many/2` and `get_query/2`
 
