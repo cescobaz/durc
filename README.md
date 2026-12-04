@@ -58,6 +58,16 @@ def before(query, id), do: where(query, [f], f.id < ^id)
 {:ok, files} = MyApp.Files.Crud.get_many(%{search: "report", before: 100})
 ```
 
+A value that is already validated is used as it is: a struct of the query
+module for the reads, a changeset for the writes.
+
+```elixir
+{:ok, query} = MyApp.Files.Crud.Query.validate(params)
+{:ok, files} = MyApp.Files.Crud.get_many(query)
+
+{:ok, file} = MyApp.Files.Crud.create(MyApp.Files.File.changeset(%MyApp.Files.File{}, attrs))
+```
+
 Every function can be overridden. See `Durc.Ecto`.
 
 Ecto is an optional dependency, add it to your deps:

@@ -19,6 +19,26 @@ if Code.ensure_loaded?(Ecto) do
 
     It needs the optional `:ecto` dependency.
 
+    ## Validated values
+
+    Every function also takes a value that is already validated, and does
+    not validate it again:
+
+      * the reads take a struct of the `:query` module in place of the params;
+      * `create/2` takes a changeset, or an entity, in place of the attrs;
+      * `update/3` takes a changeset in place of the attrs;
+      * `delete/2` takes a changeset of the entity in place of the entity.
+
+            {:ok, query} = MyApp.Files.Crud.Query.validate(params)
+            MyApp.Files.Crud.get_many(query)
+
+            MyApp.Files.Crud.create(MyApp.Files.File.changeset(%MyApp.Files.File{}, attrs))
+            MyApp.Files.Crud.update(file, MyApp.Files.File.changeset(file, attrs))
+
+    A changeset is written as it is, without the `:changeset` option. An
+    entity given to `create/2` is inserted with no changeset: a constraint
+    of the database raises.
+
     It has no side effects.
 
     ## Options
@@ -52,8 +72,12 @@ if Code.ensure_loaded?(Ecto) do
     Inside a transaction of the caller, they run in that transaction and an
     error does not roll it back: the caller decides.
 
-    Given an id, `delete/2` does the same. Given an entity, it deletes it
-    without reading it.
+    Given a changeset, `update/3` reads nothing and locks nothing: the
+    changeset is written as it is, its first argument is not used, and
+    `old` is the data of the changeset.
+
+    Given an id, `delete/2` does the same as `update/3`. Given an entity,
+    or a changeset of it, it deletes it without reading it.
 
     ## Returned values
 
@@ -332,7 +356,7 @@ if Code.ensure_loaded?(Ecto) do
       nil_as_value = Enum.reject(Map.get(config, :nil_as_value) || [], &(to_string(&1) in any))
       filters = Map.get(config, :filters) || []
 
-      with {:ok, validated} <- validate(config, params) do
+      with {:ok, validated} <- validated(config, params) do
         validated = to_map(validated)
 
         query =
@@ -416,14 +440,27 @@ if Code.ensure_loaded?(Ecto) do
 
     @doc """
     Default `c:Durc.Crud.create/2`: inserts the changeset of the schema.
+
+    A changeset, or an entity, is inserted as it is.
     """
-    @spec create(config(), Durc.Crud.attrs(), Durc.Crud.opts()) :: Durc.Crud.result(struct())
-    def create(config, attrs, opts \\ []) do
-      config.schema
-      |> struct()
-      |> changeset(config, attrs, opts)
-      |> config.repo.insert()
-      |> case do
+    @spec create(config(), Durc.Crud.attrs() | Ecto.Changeset.t() | struct(), Durc.Crud.opts()) ::
+            Durc.Crud.result(struct())
+    def create(config, attrs, opts \\ [])
+
+    def create(config, %Ecto.Changeset{} = changeset, opts), do: insert(config, changeset, opts)
+
+    def create(%{schema: schema} = config, %{__struct__: schema} = entity, opts),
+      do: insert(config, entity, opts)
+
+    def create(config, attrs, opts),
+      do:
+        config.schema
+        |> struct()
+        |> changeset(config, attrs, opts)
+        |> then(&insert(config, &1, opts))
+
+    defp insert(config, changeset_or_entity, opts) do
+      case config.repo.insert(changeset_or_entity) do
         {:ok, entity} -> {:ok, load(entity, config, opts)}
         {:error, changeset} -> {:error, changeset}
       end
@@ -435,10 +472,22 @@ if Code.ensure_loaded?(Ecto) do
 
     The entity is always read again (by the id, or by the primary key of
     the given entity) and updated in one transaction, with the row locked.
+
+    A changeset is written as it is: nothing is read, and `old` is its data.
     """
-    @spec update(config(), struct() | Durc.Crud.id(), Durc.Crud.attrs(), Durc.Crud.opts()) ::
-            {:ok, struct(), struct()} | {:error, any()}
+    @spec update(
+            config(),
+            struct() | Durc.Crud.id(),
+            Durc.Crud.attrs() | Ecto.Changeset.t(),
+            Durc.Crud.opts()
+          ) :: {:ok, struct(), struct()} | {:error, any()}
     def update(config, entity_or_id, attrs, opts \\ [])
+
+    def update(config, _entity_or_id, %Ecto.Changeset{data: old} = changeset, opts) do
+      with {:ok, new} <- config.repo.update(changeset) do
+        {:ok, load(new, config, opts), load(old, config, opts)}
+      end
+    end
 
     # The given entity can be stale: only its primary key is used.
     def update(%{schema: schema} = config, %{__struct__: schema} = entity, attrs, opts) do
@@ -457,11 +506,15 @@ if Code.ensure_loaded?(Ecto) do
     @doc """
     Default `c:Durc.Crud.delete/2`: deletes the entity.
 
-    An id is read and deleted in one transaction, with the row locked.
+    An id is read and deleted in one transaction, with the row locked. An
+    entity, or a changeset of it, is deleted without reading it.
     """
-    @spec delete(config(), struct() | Durc.Crud.id(), Durc.Crud.opts()) ::
+    @spec delete(config(), struct() | Ecto.Changeset.t() | Durc.Crud.id(), Durc.Crud.opts()) ::
             Durc.Crud.result(struct())
     def delete(config, entity_or_id, opts \\ [])
+
+    def delete(config, %Ecto.Changeset{data: entity} = changeset, opts),
+      do: config.repo.delete(%{changeset | data: load(entity, config, opts)})
 
     def delete(%{schema: schema} = config, %{__struct__: schema} = entity, opts) do
       entity |> load(config, opts) |> config.repo.delete()
@@ -561,6 +614,12 @@ if Code.ensure_loaded?(Ecto) do
         end
       end)
     end
+
+    # A struct of the query module is already validated.
+    defp validated(%{query: query}, %{__struct__: query} = params) when query != nil,
+      do: {:ok, params}
+
+    defp validated(config, params), do: validate(config, params)
 
     defp validate(%{query: query}, params) when query != nil, do: query.validate(params)
 
@@ -709,14 +768,18 @@ if Code.ensure_loaded?(Ecto) do
 
     # Removes the params with the value `:any`: they are not filters and
     # must not be validated. Returns the names of the removed params.
+    # A struct stays a struct: its `:any` values become `nil`.
     defp pop_any(params) when is_map(params) do
-      case for({key, :any} <- to_map(params), do: to_string(key)) do
+      case for({key, :any} <- to_map(params), do: key) do
         [] -> {params, []}
-        any -> {Map.reject(to_map(params), fn {_key, value} -> value == :any end), any}
+        any -> {drop_any(params, any), Enum.map(any, &to_string/1)}
       end
     end
 
     defp pop_any(params), do: {params, []}
+
+    defp drop_any(%_{} = struct, any), do: struct(struct, Map.new(any, &{&1, nil}))
+    defp drop_any(map, any), do: Map.drop(map, any)
 
     defp to_map(%_{} = struct), do: Map.from_struct(struct)
     defp to_map(map), do: map

@@ -242,6 +242,59 @@ defmodule Durc.EctoTest do
     end
   end
 
+  describe "validated values" do
+    alias Durc.Test.FileQuery
+
+    test "the reads take a struct of the query module", %{org1: org1, a: a, b: b} do
+      assert {:ok, %FileQuery{} = query} = FileQuery.validate(%{"org_id" => to_string(org1.id)})
+
+      assert {:ok, [^b, ^a]} = CustomFiles.get_many(query)
+      assert {:ok, 2} = CustomFiles.count(query)
+      assert {:ok, true} = CustomFiles.contains(query, a)
+      assert {:ok, ^a} = CustomFiles.get(%{query | search: "a"})
+
+      # it is not validated again: org_id is required by validate/1
+      assert {:ok, [_c, ^b]} = CustomFiles.get_many(%FileQuery{})
+      assert {:ok, [_c, ^b]} = CustomFiles.get_many(%FileQuery{org_id: :any})
+    end
+
+    test "create/2 takes a changeset or an entity", %{org1: org1} do
+      changeset = File.size_changeset(%File{name: "d", org_id: org1.id}, %{size: 4})
+
+      assert {:ok, %File{id: id, name: "d", size: 4, org: ^org1}} =
+               Files.create(changeset, preload: [:org])
+
+      assert {:ok, %File{id: ^id}} = Files.get(%{id: id})
+
+      assert {:error, %Ecto.Changeset{errors: [size: _]}} =
+               Files.create(File.size_changeset(%File{}, %{size: 0}))
+
+      assert {:ok, %File{name: "e", size: nil}} = Files.create(%File{name: "e"})
+    end
+
+    test "update/3 writes a changeset as it is", %{a: a} do
+      {:ok, _new, _old} = Files.update(a, %{name: "z"})
+
+      # `a` is stale: it is not read again
+      assert {:ok, %File{size: 9, name: "a"} = new, ^a} =
+               Files.update(a, File.size_changeset(a, %{size: 9}))
+
+      assert {:ok, %File{size: 9, name: "z"}} = Files.get(%{id: a.id})
+      assert new.id == a.id
+
+      assert {:error, %Ecto.Changeset{errors: [size: _]}} =
+               Files.update(a, File.size_changeset(a, %{size: 0}))
+    end
+
+    test "delete/2 takes a changeset of the entity", %{a: a, org1: org1} do
+      assert {:ok, %File{id: id, org: ^org1}} =
+               Files.delete(Ecto.Changeset.change(a), preload: [:org])
+
+      assert id == a.id
+      assert {:error, :not_found} = Files.get(%{id: a.id})
+    end
+  end
+
   describe "options and overrides" do
     test "the query module validates the params", %{org1: org1, a: a, b: b} do
       assert {:error, %Ecto.Changeset{errors: [org_id: _]}} = CustomFiles.get_many(%{})

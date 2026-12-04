@@ -60,11 +60,17 @@ defmodule Durc.Crud do
   @typedoc "The identifier of an entity."
   @type id :: term()
 
-  @typedoc "Filters and pagination, e.g. `%{\"user_id\" => \"u1\", \"limit\" => 10}`."
+  @typedoc """
+  Filters and pagination, e.g. `%{"user_id" => "u1", "limit" => 10}`, or
+  the validated value of them, when the module has one.
+  """
   @type params :: map()
 
-  @typedoc "The data to create or update an entity."
-  @type attrs :: map()
+  @typedoc """
+  The data to create or update an entity, or the validated value of it,
+  when the module has one (e.g. an `Ecto.Changeset`).
+  """
+  @type attrs :: map() | term()
 
   @typedoc """
   Options of the operation, e.g. `[preload: [:user]]`.
